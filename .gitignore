@@ -4,5 +4,11 @@
 node_modules/
 data/
 frontend/dist/
+release/
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+android/captures/
 coverage/
 npm-debug.log*

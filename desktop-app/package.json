@@ -1,0 +1,31 @@
+{
+  "name": "linkseka-desktop-client",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Windows desktop client for LINKSENKA",
+  "author": "LINKSENKA",
+  "main": "main.cjs",
+  "devDependencies": {
+    "electron": "45.6.0"
+  },
+  "build": {
+    "appId": "com.linkseka.omnichat.desktop",
+    "productName": "LINKSENKA",
+    "directories": {
+      "output": "../release"
+    },
+    "files": [
+      "main.cjs",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "artifactName": "${productName}-${version}-Windows-${arch}.${ext}"
+  }
+}

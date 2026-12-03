@@ -1,0 +1,9 @@
+{
+  "appId": "com.linkseka.omnichat",
+  "appName": "LINKSENKA",
+  "webDir": "frontend/dist",
+  "server": {
+    "url": "https://linkseka-production.up.railway.app",
+    "cleartext": false
+  }
+}

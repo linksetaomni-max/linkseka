@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">LINKSENKA</string>
+    <string name="title_activity_main">LINKSENKA</string>
+    <string name="package_name">com.linkseka.omnichat</string>
+    <string name="custom_url_scheme">com.linkseka.omnichat</string>
+</resources>

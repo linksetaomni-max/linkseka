@@ -18,6 +18,14 @@ Prasyarat: Node.js 20+, PostgreSQL 14+, dan koneksi internet untuk Gemini serta 
 
 4. Buka `http://localhost:5173`, buat administrator pertama dengan setup token, lalu hubungkan nomor melalui QR.
 
+## Aplikasi Windows dan Android
+
+EXE dan APK adalah klien online yang membuka workspace Railway; keduanya tidak membawa database, API key, atau sesi WhatsApp lokal. Koneksi internet dan akun LINKSENKA tetap diperlukan.
+
+- Windows x64 portable EXE: `npm run package:windows` (hasil di `release/`).
+- Android debug APK: dibangun oleh workflow **Package apps** di GitHub Actions. APK dapat diunduh dari artifacts pada workflow run.
+- Push ke `main` atau jalankan workflow manual untuk membuat kedua paket.
+
 ## Deploy ke Railway
 
 1. Tambahkan PostgreSQL dari dashboard Railway, lalu hubungkan service aplikasi.
