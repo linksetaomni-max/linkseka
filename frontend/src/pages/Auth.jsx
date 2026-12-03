@@ -317,7 +317,7 @@ export default function Auth({ mode = 'login', setupTokenRequired = false, onAut
           </div>
 
           <p className="mt-8 text-center text-[9px] font-semibold uppercase tracking-[0.2em] text-slate-400">
-            LINKSENKA 0.1 OMNICHAT
+            LINKSENKA 0.3 OMNICHAT
           </p>
         </div>
       </div>

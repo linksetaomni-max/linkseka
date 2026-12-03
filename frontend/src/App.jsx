@@ -82,7 +82,7 @@ export default function App() {
   const [online, setOnline] = useState([]);
   const [page, setPage] = useState('inbox');
   const [activeChatId, setActiveChatId] = useState(null);
-  const [inboxAccountId, setInboxAccountId] = useState('all');
+  const [inboxAccountId, setInboxAccountId] = useState('');
   const [ticketDraft, setTicketDraft] = useState(null);
   const [templateOpen, setTemplateOpen] = useState(false);
   const [templateInsert, setTemplateInsert] = useState(null);
@@ -218,6 +218,14 @@ export default function App() {
   useEffect(() => {
     boot();
   }, [boot]);
+
+  useEffect(() => {
+    if (!state?.accounts?.length || state.accounts.some((account) => account.id === inboxAccountId)) {
+      return;
+    }
+    setInboxAccountId(state.accounts[0].id);
+    setActiveChatId(null);
+  }, [state?.accounts, inboxAccountId]);
 
   useEffect(() => {
     const onUnauthorized = () => {
@@ -620,7 +628,11 @@ export default function App() {
         open={newChatOpen}
         onClose={() => setNewChatOpen(false)}
         accounts={state.accounts}
-        defaultAccountId={inboxAccountId !== 'all' ? inboxAccountId : ''}
+        defaultAccountId={
+          state.accounts.some((account) => account.id === inboxAccountId)
+            ? inboxAccountId
+            : state.accounts[0]?.id || ''
+        }
         pushToast={pushToast}
         onConnectAccount={connectAccount}
         onCreated={(chatId) => {
