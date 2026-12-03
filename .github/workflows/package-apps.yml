@@ -52,7 +52,10 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npx cap sync android
-      - run: chmod +x android/gradlew && android/gradlew --no-daemon -p android assembleDebug
+      - run: |
+          curl -fsSI https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.2.10/kotlin-stdlib-2.2.10.pom
+          curl -fsSI https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle/9.4.1/gradle-9.4.1.pom
+      - run: chmod +x android/gradlew && android/gradlew --no-daemon --info -p android assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: linkseka-android-apk
