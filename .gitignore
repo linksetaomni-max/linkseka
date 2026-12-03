@@ -1,0 +1,8 @@
+.env
+.env.*
+!.env.example
+node_modules/
+data/
+frontend/dist/
+coverage/
+npm-debug.log*
