@@ -1569,9 +1569,6 @@ async function startServer() {
      SELECT slots.label FROM (VALUES ('Nomor WhatsApp 1'), ('Nomor WhatsApp 2'), ('Nomor WhatsApp 3')) AS slots(label)
      WHERE NOT EXISTS (SELECT 1 FROM accounts)`,
   );
-  await pool.query(
-    "UPDATE accounts SET status = 'disconnected', updated_at = now() WHERE status = 'connecting'",
-  );
   await restoreWhatsAppSessions(pool, handleWhatsAppMessage, (accountId) => {
     io.emit('sync', { type: 'account', accountId });
   });

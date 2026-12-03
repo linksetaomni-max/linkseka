@@ -127,8 +127,10 @@ export async function logoutWhatsApp(pool, accountId) {
 }
 
 export async function restoreWhatsAppSessions(pool, onIncoming, onStateChange) {
-  await mkdir(dataRoot, { recursive: true });
+  await pool.query("UPDATE accounts SET status = 'disconnected', updated_at = now()");
   const { rows } = await pool.query('SELECT id FROM accounts WHERE has_creds = true ORDER BY created_at');
+  if (!rows.length) return;
+  await mkdir(dataRoot, { recursive: true });
   for (const { id } of rows) {
     if (!existsSync(authPath(id))) continue;
     const session = { socket: null, qr: '', stopping: false, starting: false, onIncoming, onStateChange };
