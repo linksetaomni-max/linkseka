@@ -14,10 +14,11 @@ import { Server as SocketServer } from 'socket.io';
 import { decodeCursor, encodeCursor } from './cursors.js';
 import { createPool } from './db.js';
 import { friendlyGeminiError, generateGeminiReply } from './gemini.js';
-import { extractWhatsAppText } from './whatsapp-message.js';
+import { extractWhatsAppMessage } from './whatsapp-message.js';
 import {
   connectWhatsApp,
   deleteWhatsAppChat,
+  downloadWhatsAppMedia,
   editWhatsAppMessage,
   getQr,
   isWhatsAppConnected,
@@ -362,8 +363,19 @@ async function maybeReplyWithGemini(accountId, chatId, incomingText) {
 async function handleWhatsAppMessage(accountId, message, { allowAiReply = true } = {}) {
   const jid = message?.key?.remoteJid;
   if (!jid || message.key.fromMe || jid === 'status@broadcast' || jid.endsWith('@broadcast')) return;
-  const text = extractWhatsAppText(message).trim();
-  if (!text) return;
+  const extracted = extractWhatsAppMessage(message);
+  const text = extracted.text.trim();
+  if (!text && !extracted.mediaType) return;
+  let mediaUrl = extracted.mediaUrl;
+  if (extracted.mediaType === 'image' || extracted.mediaType === 'sticker') {
+    try {
+      const buffer = await downloadWhatsAppMedia(accountId, message);
+      mediaUrl = await saveWhatsAppMedia(buffer, extracted.mimeType);
+    } catch (error) {
+      console.error('Failed to download incoming WhatsApp image:', error.message);
+    }
+  }
+  const preview = text || (extracted.mediaType === 'location' ? '📍 Lokasi dibagikan' : 'Gambar');
   const name = String(message.pushName || '').trim().slice(0, 120);
   const providerId = message.key.id || null;
   const result = await pool.query(
@@ -375,19 +387,29 @@ async function handleWhatsAppMessage(accountId, message, { allowAiReply = true }
        last_message_at = EXCLUDED.last_message_at,
        updated_at = now()
      RETURNING id`,
-    [accountId, name, jid, jid.endsWith('@g.us'), text.slice(0, 300), Number(message.messageTimestamp) || Date.now() / 1000],
+    [accountId, name, jid, jid.endsWith('@g.us'), preview.slice(0, 300), Number(message.messageTimestamp) || Date.now() / 1000],
   );
   const chatId = result.rows[0].id;
-  const inserted = await pool.query(
-    `INSERT INTO messages (chat_id, provider_message_id, from_me, text, ack)
-     VALUES ($1, $2, false, $3, 'received')
-     ON CONFLICT (provider_message_id) DO NOTHING RETURNING id`,
-    [chatId, providerId, text],
-  );
-  if (!inserted.rowCount) return;
+  try {
+    const inserted = await pool.query(
+      `INSERT INTO messages (chat_id, provider_message_id, from_me, text, ack, media_url, media_type)
+       VALUES ($1, $2, false, $3, 'received', $4, $5)
+       ON CONFLICT (provider_message_id) DO NOTHING RETURNING id`,
+      [chatId, providerId, text, mediaUrl, extracted.mediaType],
+    );
+    if (!inserted.rowCount) {
+      if (mediaUrl && !mediaUrl.startsWith('http')) await removeWhatsAppMedia(mediaUrl);
+      return;
+    }
+  } catch (error) {
+    if (mediaUrl && !mediaUrl.startsWith('http')) await removeWhatsAppMedia(mediaUrl);
+    throw error;
+  }
   await pool.query('UPDATE chats SET unread = unread + 1 WHERE id = $1', [chatId]);
   io.emit('sync', { type: 'message', chatId, accountId });
-  if (allowAiReply) await maybeReplyWithGemini(accountId, chatId, text);
+  if (allowAiReply && text && extracted.mediaType !== 'location') {
+    await maybeReplyWithGemini(accountId, chatId, text);
+  }
 }
 
 async function deleteRemoteChat(chat) {
@@ -1404,7 +1426,7 @@ app.post('/api/chats/:id/media', express.raw({ type: ['image/jpeg', 'image/png',
     const { rows } = await pool.query(
       `INSERT INTO messages (chat_id, provider_message_id, from_me, text, ack, media_url, media_type, created_by, quoted_text, quoted_from)
        VALUES ($1, $2, true, $3, 'sent', $4, $5, $6, $7, $8) RETURNING id, created_at`,
-      [chat.id, sent.id, caption, fileId, mimeType, request.user.id, quoted?.text || null, quoted?.from || null],
+      [chat.id, sent.id, caption, fileId, 'image', request.user.id, quoted?.text || null, quoted?.from || null],
     );
     await pool.query('UPDATE chats SET last_preview = $1, last_message_at = $2, updated_at = now() WHERE id = $3', [caption || 'Gambar', rows[0].created_at, chat.id]);
     io.emit('sync', { type: 'message', chatId: chat.id, accountId: chat.account_id });

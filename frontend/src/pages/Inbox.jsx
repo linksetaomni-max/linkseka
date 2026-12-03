@@ -9,6 +9,7 @@ import {
   ChevronUp,
   CircleX,
   Eraser,
+  MapPin,
   MessageSquare,
   MessageSquarePlus,
   MessagesSquare,
@@ -1499,7 +1500,9 @@ export default function Inbox({
                                   </div>
                                 )}
                                 {message.mediaUrl &&
-                                  (message.mediaType === 'image' || message.mediaType === 'sticker') && (
+                                  (message.mediaType === 'image' ||
+                                    message.mediaType?.startsWith('image/') ||
+                                    message.mediaType === 'sticker') && (
                                     <button
                                       type="button"
                                       onClick={() => setLightbox(message.mediaUrl)}
@@ -1517,7 +1520,30 @@ export default function Inbox({
                                       />
                                     </button>
                                   )}
-                                {(message.hasUserText || !message.mediaUrl) && (
+                                {(message.mediaType === 'image' ||
+                                  message.mediaType?.startsWith('image/') ||
+                                  message.mediaType === 'sticker') && !message.mediaUrl && (
+                                  <p className="mb-1.5 text-[11px] text-slate-500">Lampiran gambar tidak tersedia</p>
+                                )}
+                                {message.mediaType === 'location' && (
+                                  message.mediaUrl ? (
+                                    <a
+                                      href={message.mediaUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="mb-1.5 inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100"
+                                    >
+                                      <MapPin className="h-3.5 w-3.5" />
+                                      {message.text || 'Buka lokasi di peta'}
+                                    </a>
+                                  ) : (
+                                    <p className="mb-1.5 inline-flex items-center gap-1.5 text-[11px] text-slate-600">
+                                      <MapPin className="h-3.5 w-3.5" />
+                                      {message.text || 'Lokasi dibagikan'}
+                                    </p>
+                                  )
+                                )}
+                                {message.text && message.mediaType !== 'location' && (
                                   <p className="whitespace-pre-wrap break-words">{message.text}</p>
                                 )}
                               </>

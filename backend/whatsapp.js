@@ -3,7 +3,11 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import makeWASocket, { DisconnectReason, useMultiFileAuthState } from '@whiskeysockets/baileys';
+import makeWASocket, {
+  DisconnectReason,
+  downloadMediaMessage,
+  useMultiFileAuthState,
+} from '@whiskeysockets/baileys';
 import QRCode from 'qrcode';
 import pino from 'pino';
 
@@ -161,6 +165,21 @@ export async function setWhatsAppTyping(accountId, jid, typing) {
   const socket = sessions.get(accountId)?.socket;
   if (!socket?.user) return;
   await socket.sendPresenceUpdate(typing ? 'composing' : 'paused', jid);
+}
+
+export async function downloadWhatsAppMedia(accountId, message) {
+  const socket = sessions.get(accountId)?.socket;
+  return downloadMediaMessage(message, 'buffer', {}, {
+    logger: socket?.logger || pino({ level: 'silent' }),
+    reuploadRequest: (mediaMessage) => {
+      if (!socket?.user) {
+        throw Object.assign(new Error('Akun WhatsApp terputus saat mengunduh media.'), {
+          code: 'WHATSAPP_DISCONNECTED',
+        });
+      }
+      return socket.updateMediaMessage(mediaMessage);
+    },
+  });
 }
 
 export async function saveWhatsAppMedia(buffer, mimeType) {
