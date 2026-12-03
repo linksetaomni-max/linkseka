@@ -48,7 +48,7 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
-      - run: sdkmanager --channel=3 "platforms;android-37" "build-tools;37.0.0"
+      - run: sdkmanager --channel=3 "platforms;android-37.2" "build-tools;37.0.0"
       - run: npm ci
       - run: npm run build
       - run: npx cap sync android
