@@ -691,30 +691,36 @@ input[type="range"] {
 }
 
 .chat-pattern {
-  background-color: #f1eadf;
+  background-color: #f3efe2;
   background-image: url("/chat-wallpaper.svg");
-  background-size: 220px 180px;
+  background-size: 420px 360px;
 }
 
 .chat-message--incoming {
   border-color: #d5dbe2;
-  background-color: #ffffff;
+  background-color: #f7f8f6;
   color: #172b24;
 }
 
 .chat-message--outgoing {
-  border-color: #91d387;
-  background-color: #c9f5c2;
-  color: #17351f;
+  border-color: #596744;
+  background-color: #66764d;
+  color: #fffdf6;
 }
 
-.chat-message .text-slate-600 {
+.chat-message--incoming .text-slate-600 {
   color: #475569;
 }
 
-.chat-message .text-slate-500,
-.chat-message-meta {
+.chat-message--incoming .text-slate-500,
+.chat-message--incoming .chat-message-meta {
   color: #52616b;
+}
+
+.chat-message--outgoing .text-slate-500,
+.chat-message--outgoing .text-slate-600,
+.chat-message--outgoing .chat-message-meta {
+  color: #f0f2e7;
 }
 
 .no-tap-highlight {
