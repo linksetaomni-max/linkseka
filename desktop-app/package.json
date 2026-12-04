@@ -21,11 +21,19 @@
     "win": {
       "target": [
         {
-          "target": "portable",
+          "target": "nsis",
           "arch": ["x64"]
         }
       ]
     },
-    "artifactName": "${productName}-${version}-Windows-${arch}.${ext}"
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "LINKSENKA"
+    },
+    "artifactName": "${productName}-${version}-Windows-${arch}-Setup.${ext}"
   }
 }

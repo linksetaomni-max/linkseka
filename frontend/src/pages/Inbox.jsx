@@ -1512,8 +1512,8 @@ export default function Inbox({
                               message.deleted
                                 ? 'border border-dashed border-slate-200 bg-slate-50 text-slate-500'
                                 : message.fromMe
-                                  ? 'rounded-br-md border border-indigo-200 bg-indigo-50 text-slate-800'
-                                  : 'rounded-bl-md border border-slate-200 bg-white text-slate-800',
+                                  ? 'chat-message chat-message--outgoing rounded-br-md border border-indigo-200 bg-indigo-50 text-slate-800'
+                                  : 'chat-message chat-message--incoming rounded-bl-md border border-slate-200 bg-white text-slate-800',
                             )}
                           >
                             {showSender && !message.deleted && (
@@ -1597,7 +1597,7 @@ export default function Inbox({
                             {!message.deleted && (
                               <div
                                 className={cn(
-                                  'mt-1 flex items-center justify-end gap-1 text-[9px]',
+                                  'chat-message-meta mt-1 flex items-center justify-end gap-1 text-[9px]',
                                   message.fromMe ? 'text-indigo-700/50' : 'text-slate-500',
                                 )}
                               >

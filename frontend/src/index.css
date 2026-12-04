@@ -140,7 +140,7 @@
   --bg-sidebar: #03050d;
   --border-sidebar: rgba(0, 240, 255, 0.22);
   --text-sidebar: #7dd3fc;
-  --text-sidebar-muted: #64748b;
+  --text-sidebar-muted: #a8b2c4;
   --bg-card: rgba(11, 17, 36, 0.82);
   --border-card: rgba(0, 240, 255, 0.25);
   --bg-topbar: rgba(5, 8, 20, 0.88);
@@ -264,7 +264,7 @@
   --bg-sidebar: #0d1025;
   --border-sidebar: #1e2447;
   --text-sidebar: #9ca3af;
-  --text-sidebar-muted: #64748b;
+  --text-sidebar-muted: #a8b2c4;
   --bg-card: #ffffff;
   --border-card: #e5e9f2;
   --bg-topbar: #ffffff;
@@ -691,8 +691,30 @@ input[type="range"] {
 }
 
 .chat-pattern {
-  background-image: radial-gradient(color-mix(in srgb, var(--text-accent) 8%, transparent) 1px, transparent 1px);
-  background-size: 22px 22px;
+  background-color: #f5f1e8;
+  background-image: url("/chat-wallpaper.svg");
+  background-size: 220px 180px;
+}
+
+.chat-message--incoming {
+  border-color: #e6e2d9;
+  background-color: #ffffff;
+  color: #202c33;
+}
+
+.chat-message--outgoing {
+  border-color: #c6e8be;
+  background-color: #d9fdd3;
+  color: #202c33;
+}
+
+.chat-message .text-slate-600 {
+  color: #475569;
+}
+
+.chat-message .text-slate-500,
+.chat-message-meta {
+  color: #667781;
 }
 
 .no-tap-highlight {

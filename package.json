@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "concurrently -k \"node --watch backend/server.js\" \"vite --config frontend/vite.config.js frontend\"",
     "build": "vite build --config frontend/vite.config.js frontend",
-    "package:windows": "npm run build && electron-builder --projectDir desktop-app --win portable --x64",
+    "package:windows": "npm run build && electron-builder --projectDir desktop-app --win nsis --x64",
     "start": "node backend/migrate.js && node backend/server.js",
     "migrate": "node backend/migrate.js",
     "test": "node --test"
