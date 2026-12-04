@@ -44,6 +44,7 @@ Sesi WhatsApp dan lampiran tersimpan di `LINKSENKA_DATA_DIR` (default: folder da
 ## Mode dan akses
 
 - Setiap akun WhatsApp dapat memakai mode **Manual** atau **AI**. Chat dapat mewarisi mode akun atau memilih mode sendiri.
+- Sinkronisasi Baileys menyimpan pesan masuk dan keluar dari ponsel tertaut secara realtime; impor riwayat awal dibatasi hingga 100 chat terbaru dan 25 pesan terbaru per chat pada setiap koneksi.
 - AI membalas chat pribadi ketika mode AI aktif. Instruksi dan knowledge akun disertakan ke Gemini; knowledge umum dipakai jika akun belum memiliki knowledge khusus.
 - Administrator mengelola akun dan memberi agen akses ke akun tertentu. API memeriksa izin akun pada setiap permintaan.
 - API key hanya dibaca server dari `GEMINI_API_KEY`; key tidak dikirim ke browser. Isi percakapan dan knowledge yang dipakai AI dikirim ke Google Gemini.

@@ -18,6 +18,8 @@ import {
 
 const sessions = new Map();
 const MAX_MEDIA_BYTES = 10 * 1024 * 1024;
+const MAX_HISTORY_CHATS = 100;
+const MAX_HISTORY_MESSAGES_PER_CHAT = 25;
 const ALLOWED_IMAGE_EXTENSIONS = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
@@ -26,11 +28,74 @@ const ALLOWED_IMAGE_EXTENSIONS = {
 const dataRoot = process.env.LINKSENKA_DATA_DIR
   || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '.local', 'share'), 'LINKSENKA', 'whatsapp');
 
+function phoneNumberFromJid(jid) {
+  const [user, server] = String(jid || '').split('@');
+  if (!['s.whatsapp.net', 'hosted', 'c.us'].includes(server)) return '';
+  const phone = user.split(':')[0].replace(/\D/g, '');
+  return phone.length >= 7 && phone.length <= 15 ? phone : '';
+}
+
+function isLidJid(jid) {
+  return String(jid || '').endsWith('@lid') || String(jid || '').endsWith('@hosted.lid');
+}
+
+export async function resolveWhatsAppPhoneNumber(jid, resolvePhoneForLid) {
+  const phone = phoneNumberFromJid(jid);
+  if (phone || !isLidJid(jid) || !resolvePhoneForLid) return phone;
+  try {
+    return phoneNumberFromJid(await resolvePhoneForLid(jid));
+  } catch (error) {
+    console.error('WhatsApp LID phone lookup failed:', error.message);
+    return '';
+  }
+}
+
+export async function getWhatsAppSenderIdentity(message, chatJid, resolvePhoneForLid) {
+  const key = message?.key || {};
+  const isGroup = String(chatJid || '').endsWith('@g.us');
+  const jidCandidates = isGroup
+    ? [key.participantAlt, key.participant, key.remoteJidAlt, key.remoteJid]
+    : [key.remoteJidAlt, key.remoteJid, chatJid];
+
+  let phone = '';
+  for (const candidate of jidCandidates) {
+    if (!candidate || String(candidate).endsWith('@g.us') || String(candidate).endsWith('@broadcast')) continue;
+    phone = await resolveWhatsAppPhoneNumber(candidate, resolvePhoneForLid);
+    if (phone) break;
+  }
+
+  const pushName = String(message?.pushName || '').trim().slice(0, 120);
+  return {
+    phone,
+    name: phone || pushName || 'Kontak WhatsApp',
+  };
+}
+
 function authPath(accountId) {
   if (!isValidUuid(accountId)) {
     throw Object.assign(new Error('ID akun WhatsApp tidak valid.'), { status: 400, code: 'INVALID_DATA' });
   }
   return path.join(dataRoot, accountId);
+}
+
+async function updateLidChatPhoneNumbers(pool, accountId, session) {
+  if (!session.resolvePhoneForLid) return;
+  const { rows } = await pool.query(
+    `SELECT id, wa_jid FROM chats
+     WHERE account_id = $1 AND phone = ''
+       AND (wa_jid LIKE '%@lid' OR wa_jid LIKE '%@hosted.lid')
+     ORDER BY COALESCE(last_message_at, created_at) DESC
+     LIMIT $2`,
+    [accountId, MAX_HISTORY_CHATS],
+  );
+  for (const chat of rows) {
+    const phone = await resolveWhatsAppPhoneNumber(chat.wa_jid, session.resolvePhoneForLid);
+    if (!phone) continue;
+    await pool.query(
+      "UPDATE chats SET phone = $1, updated_at = now() WHERE id = $2 AND phone = ''",
+      [phone, chat.id],
+    );
+  }
 }
 
 function assertValidJid(jid) {
@@ -42,11 +107,65 @@ function assertValidJid(jid) {
 export function dispatchWhatsAppMessages(accountId, session, event) {
   const { messages, type } = event || {};
   if ((type !== 'notify' && type !== 'append') || !session.onIncoming) return;
+  if (type === 'append') return dispatchWhatsAppHistory(accountId, session, { messages });
   const allowAiReply = type === 'notify';
   for (const message of messages || []) {
-    Promise.resolve(session.onIncoming(accountId, message, { allowAiReply })).catch((error) => {
+    const resolveOptions = session.resolvePhoneForLid
+      ? { resolvePhoneForLid: session.resolvePhoneForLid }
+      : {};
+    Promise.resolve(session.onIncoming(accountId, message, { allowAiReply, ...resolveOptions })).catch((error) => {
       console.error('WhatsApp incoming message failed:', error.message);
     });
+  }
+}
+
+export async function dispatchWhatsAppHistory(accountId, session, event) {
+  if (!session.onIncoming) return;
+  const historyChatIds = session.historyChatIds || (session.historyChatIds = new Set());
+  const historyMessageCounts = session.historyMessageCounts || (session.historyMessageCounts = new Map());
+  const messages = Array.isArray(event?.messages) ? event.messages : [];
+  const chatIds = [
+    ...(Array.isArray(event?.chats) ? event.chats.map((chat) => chat?.id) : []),
+    ...messages.map((message) => message?.key?.remoteJid),
+  ];
+
+  for (const jid of chatIds) {
+    if (!jid || jid === 'status@broadcast' || jid.endsWith('@broadcast')) continue;
+    if (!historyChatIds.has(jid) && historyChatIds.size >= MAX_HISTORY_CHATS) continue;
+    historyChatIds.add(jid);
+  }
+
+  const messagesByChat = new Map();
+  for (const message of messages) {
+    const jid = message?.key?.remoteJid;
+    if (!historyChatIds.has(jid)) continue;
+    const chatMessages = messagesByChat.get(jid) || [];
+    chatMessages.push(message);
+    messagesByChat.set(jid, chatMessages);
+  }
+
+  const selectedMessages = [];
+  for (const [jid, chatMessages] of messagesByChat) {
+    const syncedCount = historyMessageCounts.get(jid) || 0;
+    const remaining = MAX_HISTORY_MESSAGES_PER_CHAT - syncedCount;
+    if (remaining <= 0) continue;
+    chatMessages.sort((left, right) => Number(right.messageTimestamp || 0) - Number(left.messageTimestamp || 0));
+    const selected = chatMessages.slice(0, remaining);
+    historyMessageCounts.set(jid, syncedCount + selected.length);
+    selectedMessages.push(...selected);
+  }
+
+  for (let index = 0; index < selectedMessages.length; index += 1) {
+    try {
+      await session.onIncoming(accountId, selectedMessages[index], {
+        allowAiReply: false,
+        isHistory: true,
+        notifySync: index === selectedMessages.length - 1,
+        ...(session.resolvePhoneForLid ? { resolvePhoneForLid: session.resolvePhoneForLid } : {}),
+      });
+    } catch (error) {
+      console.error('WhatsApp history message failed:', error.message);
+    }
   }
 }
 
@@ -72,6 +191,8 @@ export async function connectWhatsApp(pool, accountId, onIncoming, onStateChange
     starting: false,
     reconnectAttempts: 0,
     reconnectTimer: null,
+    historyChatIds: new Set(),
+    historyMessageCounts: new Map(),
     onIncoming,
     onStateChange,
     onMessageUpdate,
@@ -92,11 +213,19 @@ export async function connectWhatsApp(pool, accountId, onIncoming, onStateChange
 async function startSocket(pool, accountId, session) {
   if (session.starting || session.stopping) return;
   session.starting = true;
+  session.historyChatIds = new Set();
+  session.historyMessageCounts = new Map();
   try {
     await mkdir(authPath(accountId), { recursive: true });
     const { state, saveCreds } = await useMultiFileAuthState(authPath(accountId));
-    const socket = makeWASocket({ auth: state, logger: pino({ level: 'warn' }), browser: ['LINKSENKA', 'Chrome', '1.0.0'] });
+    const socket = makeWASocket({
+      auth: state,
+      logger: pino({ level: 'warn' }),
+      browser: ['LINKSENKA', 'Chrome', '1.0.0'],
+      syncFullHistory: false,
+    });
     session.socket = socket;
+    session.resolvePhoneForLid = socket.signalRepository.lidMapping.getPNForLID.bind(socket.signalRepository.lidMapping);
     socket.ev.on('creds.update', async () => {
       try {
         await saveCreds();
@@ -106,7 +235,16 @@ async function startSocket(pool, accountId, session) {
       }
     });
     socket.ev.on('messages.upsert', ({ messages, type }) => {
-      dispatchWhatsAppMessages(accountId, session, { messages, type });
+      Promise.resolve(dispatchWhatsAppMessages(accountId, session, { messages, type })).catch((error) => {
+        console.error('WhatsApp messages.upsert failed:', error.message);
+      });
+    });
+    socket.ev.on('messaging-history.set', (event) => {
+      dispatchWhatsAppHistory(accountId, session, event)
+        .then(() => updateLidChatPhoneNumbers(pool, accountId, session))
+        .catch((error) => {
+          console.error('WhatsApp history sync failed:', error.message);
+        });
     });
     socket.ev.on('messages.update', (updates) => {
       if (!session.onMessageUpdate) return;
@@ -140,10 +278,14 @@ async function startSocket(pool, accountId, session) {
             "UPDATE accounts SET status = 'connected', phone = $2, has_creds = true, connected_at = now(), updated_at = now() WHERE id = $1",
             [accountId, phone],
           );
+          await updateLidChatPhoneNumbers(pool, accountId, session).catch((error) => {
+            console.error('WhatsApp chat phone sync failed:', error.message);
+          });
           session.onStateChange?.(accountId);
         }
         if (connection === 'close') {
           session.socket = null;
+          session.resolvePhoneForLid = null;
           const loggedOut = lastDisconnect?.error?.output?.statusCode === DisconnectReason.loggedOut;
           if (loggedOut) {
             session.qr = '';
@@ -232,6 +374,8 @@ export async function restoreWhatsAppSessions(pool, onIncoming, onStateChange, o
       starting: false,
       reconnectAttempts: 0,
       reconnectTimer: null,
+      historyChatIds: new Set(),
+      historyMessageCounts: new Map(),
       onIncoming,
       onStateChange,
       onMessageUpdate,

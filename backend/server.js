@@ -22,6 +22,7 @@ import {
   downloadWhatsAppMedia,
   editWhatsAppMessage,
   getQr,
+  getWhatsAppSenderIdentity,
   isWhatsAppConnected,
   logoutWhatsApp,
   readWhatsAppMedia,
@@ -293,10 +294,18 @@ function formatAccount(row) {
 }
 
 function formatChat(row) {
+  const name = String(row.name || '');
+  const chatJid = String(row.wa_jid || '');
+  const localJid = chatJid.split('@')[0].split(':')[0];
+  const isLid = chatJid.endsWith('@lid') || chatJid.endsWith('@hosted.lid');
+  const displayName = isLid && name === localJid.replace(/\D/g, '')
+    ? 'Kontak WhatsApp'
+    : name;
   return {
     id: row.id,
     accountId: row.account_id,
-    name: row.name,
+    name: displayName,
+    phone: row.phone || '',
     waJid: row.wa_jid,
     isGroup: row.is_group,
     lastPreview: row.last_preview,
@@ -464,9 +473,14 @@ function toUnixSeconds(timestamp) {
   return Number.isFinite(numeric) && numeric > 0 ? numeric : Math.floor(Date.now() / 1000);
 }
 
-async function handleWhatsAppMessage(accountId, message, { allowAiReply = true } = {}) {
+async function handleWhatsAppMessage(
+  accountId,
+  message,
+  { allowAiReply = true, isHistory = false, notifySync = true, resolvePhoneForLid } = {},
+) {
   const jid = message?.key?.remoteJid;
-  if (!jid || message.key.fromMe || jid === 'status@broadcast' || jid.endsWith('@broadcast')) return;
+  if (!jid || jid === 'status@broadcast' || jid.endsWith('@broadcast')) return;
+  const fromMe = Boolean(message.key.fromMe);
   const extracted = extractWhatsAppMessage(message);
   const text = extracted.text.trim();
   if (!text && !extracted.mediaType) return;
@@ -484,28 +498,48 @@ async function handleWhatsAppMessage(accountId, message, { allowAiReply = true }
     }
   }
   const preview = text || (extracted.mediaType === 'location' ? '📍 Lokasi dibagikan' : 'Gambar');
-  const name = String(message.pushName || '').trim().slice(0, 120);
+  const sender = await getWhatsAppSenderIdentity(message, jid, resolvePhoneForLid);
+  const pushName = String(message.pushName || '').trim().slice(0, 120);
+  const name = jid.endsWith('@g.us') ? '' : (sender.phone || pushName);
+  const senderName = fromMe ? '' : (sender.phone || pushName);
   const providerId = message.key.id || null;
   const msgSeconds = toUnixSeconds(message.messageTimestamp);
   const result = await pool.query(
-    `INSERT INTO chats (account_id, name, wa_jid, is_group, last_preview, last_message_at, unread)
-     VALUES ($1, $2, $3, $4, $5, to_timestamp($6), 0)
+    `INSERT INTO chats (account_id, name, wa_jid, is_group, last_preview, last_message_at, unread, phone)
+     VALUES ($1, $2, $3, $4, $5, to_timestamp($6), 0, $8)
      ON CONFLICT (account_id, wa_jid) DO UPDATE SET
        name = CASE WHEN EXCLUDED.name = '' THEN chats.name ELSE EXCLUDED.name END,
-       archived_at = NULL,
+       phone = CASE WHEN EXCLUDED.phone = '' THEN chats.phone ELSE EXCLUDED.phone END,
+       last_preview = CASE
+         WHEN EXCLUDED.last_message_at >= COALESCE(chats.last_message_at, to_timestamp(0))
+           THEN EXCLUDED.last_preview ELSE chats.last_preview END,
+       last_message_at = GREATEST(COALESCE(chats.last_message_at, to_timestamp(0)), EXCLUDED.last_message_at),
+       archived_at = CASE WHEN $7 THEN chats.archived_at ELSE NULL END,
        updated_at = now()
      RETURNING id`,
-    [accountId, name, jid, jid.endsWith('@g.us'), preview.slice(0, 300), msgSeconds],
+    [accountId, name, jid, jid.endsWith('@g.us'), preview.slice(0, 300), msgSeconds, isHistory, jid.endsWith('@g.us') ? '' : sender.phone],
   );
   const chatId = result.rows[0].id;
   try {
     const inserted = await pool.query(
-      `INSERT INTO messages (chat_id, provider_message_id, from_me, text, ack, media_url, media_type)
-       VALUES ($1, $2, false, $3, 'received', $4, $5)
+      `INSERT INTO messages (chat_id, provider_message_id, from_me, text, ack, media_url, media_type, sender_name)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        ON CONFLICT (provider_message_id) DO NOTHING RETURNING id`,
-      [chatId, providerId, text, mediaUrl, extracted.mediaType],
+      [chatId, providerId, fromMe, text, fromMe ? 'sent' : 'received', mediaUrl, extracted.mediaType, senderName],
     );
     if (!inserted.rowCount) {
+      if (senderName && providerId) {
+        await pool.query(
+          `UPDATE messages
+           SET sender_name = CASE
+             WHEN $2 <> '' THEN $2
+             WHEN sender_name = '' THEN $1
+             ELSE sender_name
+           END
+           WHERE provider_message_id = $3`,
+          [senderName, sender.phone, providerId],
+        );
+      }
       if (mediaUrl && !mediaUrl.startsWith('http')) await removeWhatsAppMedia(mediaUrl);
       return;
     }
@@ -515,16 +549,19 @@ async function handleWhatsAppMessage(accountId, message, { allowAiReply = true }
   }
   await pool.query(
     `UPDATE chats
-     SET last_preview = $1,
+     SET last_preview = CASE
+           WHEN COALESCE(last_message_at, to_timestamp(0)) <= to_timestamp($2) THEN $1
+           ELSE last_preview
+         END,
          last_message_at = GREATEST(COALESCE(last_message_at, to_timestamp(0)), to_timestamp($2)),
-         unread = unread + 1,
-         archived_at = NULL,
+         unread = unread + CASE WHEN $4 THEN 1 ELSE 0 END,
+         archived_at = CASE WHEN $5 THEN archived_at ELSE NULL END,
          updated_at = now()
      WHERE id = $3`,
-    [preview.slice(0, 300), msgSeconds, chatId],
+    [preview.slice(0, 300), msgSeconds, chatId, !fromMe && !isHistory, isHistory],
   );
-  emitAccountSync(accountId, { type: 'message', chatId, accountId });
-  if (allowAiReply && text && extracted.mediaType !== 'location') {
+  if (notifySync) emitAccountSync(accountId, { type: 'message', chatId, accountId });
+  if (allowAiReply && !fromMe && text && extracted.mediaType !== 'location') {
     await maybeReplyWithGemini(accountId, chatId, text);
   }
 }
@@ -568,8 +605,11 @@ async function deleteRemoteChat(chat) {
 async function getQuotedMessage(chatId, messageId) {
   if (!messageId) return null;
   const { rows } = await pool.query(
-    `SELECT provider_message_id, from_me, text, created_at
-     FROM messages WHERE id = $1 AND chat_id = $2 AND deleted = false AND revoked = false`,
+    `SELECT m.provider_message_id, m.from_me, m.text, m.created_at, m.sender_name,
+            c.name
+     FROM messages m
+     JOIN chats c ON c.id = m.chat_id
+     WHERE m.id = $1 AND m.chat_id = $2 AND m.deleted = false AND m.revoked = false`,
     [messageId, chatId],
   );
   const message = rows[0];
@@ -579,7 +619,8 @@ async function getQuotedMessage(chatId, messageId) {
     message: { conversation: message.text || '(media)' },
     messageTimestamp: Math.floor(new Date(message.created_at).getTime() / 1000),
     text: message.text || '(media)',
-    from: message.from_me ? 'Anda' : 'Kontak',
+    from: message.from_me ? 'Anda' : (message.sender_name || message.name || 'Kontak WhatsApp'),
+    senderName: message.from_me ? 'Anda' : (message.sender_name || message.name || 'Kontak WhatsApp'),
   };
 }
 
@@ -1166,7 +1207,7 @@ app.get('/api/chats/:id/messages', loadUser, asyncRoute(async (request, response
   const after = !resetRequired && Boolean(request.query.after);
   const direction = after ? 'ASC' : 'DESC';
   const { rows } = await pool.query(
-    `SELECT id, chat_id, from_me, text, created_at, deleted, revoked,
+    `SELECT id, chat_id, from_me, text, created_at, deleted, revoked, sender_name,
             ai_generated, quoted_text, quoted_from, ack, media_url, media_type,
             created_by, provider_message_id
      FROM messages
@@ -1207,6 +1248,9 @@ app.get('/api/chats/:id/messages', loadUser, asyncRoute(async (request, response
       mediaType: row.media_type,
       hasWaId: Boolean(row.provider_message_id),
       senderId: row.created_by,
+      senderName: row.from_me
+        ? 'Anda'
+        : row.sender_name || (chatRow.is_group ? 'Pengirim tidak dikenal' : formatChat(chatRow).name || 'Kontak WhatsApp'),
     })),
     hasMore: !after && hasMore,
     hasMoreOlder: !after && hasMore,
@@ -1677,10 +1721,10 @@ app.post('/api/chats/start', loadUser, actionLimiter, asyncRoute(async (request,
   const jid = `${digits}@s.whatsapp.net`;
   const name = cleanText(request.body?.name || digits, 'Nama kontak', 120);
   const { rows } = await pool.query(
-    `INSERT INTO chats (account_id, name, wa_jid)
-     VALUES ($1, $2, $3) ON CONFLICT (account_id, wa_jid) DO UPDATE SET archived_at = NULL, updated_at = now()
+    `INSERT INTO chats (account_id, name, wa_jid, phone)
+     VALUES ($1, $2, $3, $4) ON CONFLICT (account_id, wa_jid) DO UPDATE SET archived_at = NULL, updated_at = now()
      RETURNING id, account_id, name`,
-    [accountId, name, jid],
+    [accountId, name, jid, digits],
   );
   const chat = rows[0];
   const text = cleanText(request.body?.text || '', 'Pesan', 4000, { optional: true });

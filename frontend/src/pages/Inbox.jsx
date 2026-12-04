@@ -1330,7 +1330,7 @@ export default function Inbox({
                   <StatusDot status={account?.status} className="h-1.5 w-1.5" />
                   <span className="truncate">
                     {account?.label || 'WhatsApp'}
-                    {!chat.isGroup && ` · ${formatPhone(chat.waJid.split('@')[0])}`}
+                    {!chat.isGroup && chat.phone && ` · ${formatPhone(chat.phone)}`}
                   </span>
                 </div>
               </div>
