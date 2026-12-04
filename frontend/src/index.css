@@ -414,7 +414,7 @@ body::before {
   content: "";
   position: fixed;
   inset: 0;
-  z-index: 0;
+  z-index: -1;
   pointer-events: none;
   background-image: url("/linksenka-logo.jpg");
   background-position: center 52%;
@@ -691,21 +691,21 @@ input[type="range"] {
 }
 
 .chat-pattern {
-  background-color: #f5f1e8;
+  background-color: #f1eadf;
   background-image: url("/chat-wallpaper.svg");
   background-size: 220px 180px;
 }
 
 .chat-message--incoming {
-  border-color: #e6e2d9;
+  border-color: #d5dbe2;
   background-color: #ffffff;
-  color: #202c33;
+  color: #172b24;
 }
 
 .chat-message--outgoing {
-  border-color: #c6e8be;
-  background-color: #d9fdd3;
-  color: #202c33;
+  border-color: #91d387;
+  background-color: #c9f5c2;
+  color: #17351f;
 }
 
 .chat-message .text-slate-600 {
@@ -714,7 +714,7 @@ input[type="range"] {
 
 .chat-message .text-slate-500,
 .chat-message-meta {
-  color: #667781;
+  color: #52616b;
 }
 
 .no-tap-highlight {
