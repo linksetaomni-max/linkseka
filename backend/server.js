@@ -14,10 +14,12 @@ import { Server as SocketServer } from 'socket.io';
 import { decodeCursor, encodeCursor } from './cursors.js';
 import { createPool } from './db.js';
 import { friendlyGeminiError, generateGeminiReply } from './gemini.js';
-import { extractWhatsAppText } from './whatsapp-message.js';
+import { extractWhatsAppMessage } from './whatsapp-message.js';
 import {
   connectWhatsApp,
   deleteWhatsAppChat,
+  disconnectAllWhatsApp,
+  downloadWhatsAppMedia,
   editWhatsAppMessage,
   getQr,
   isWhatsAppConnected,
@@ -32,7 +34,9 @@ import {
   setWhatsAppTyping,
 } from './whatsapp.js';
 import {
+  escapeLikePattern,
   isValidSetupToken,
+  isValidUuid,
   PASSWORD_MIN_LENGTH,
   publicUser,
   sameOriginRequest,
@@ -43,12 +47,20 @@ const port = Number(process.env.PORT) || 8787;
 const sessionSecret = process.env.SESSION_SECRET || '';
 const setupToken = process.env.NEXADESK_SETUP_TOKEN || '';
 const production = process.env.NODE_ENV === 'production';
+const trustProxy = process.env.TRUST_PROXY === 'true';
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((item) => item.trim())
+  .filter(Boolean);
 
 if (sessionSecret.length < 32 || sessionSecret.startsWith('replace-with-')) {
   throw new Error('SESSION_SECRET must contain at least 32 characters.');
 }
 if (setupToken && (setupToken.length < 32 || setupToken.startsWith('replace-with-'))) {
   throw new Error('NEXADESK_SETUP_TOKEN must contain at least 32 characters.');
+}
+if (setupToken && setupToken === sessionSecret) {
+  throw new Error('NEXADESK_SETUP_TOKEN must be different from SESSION_SECRET.');
 }
 
 const pool = createPool();
@@ -57,11 +69,28 @@ const dummyPasswordHash = await argon2.hash(randomBytes(32).toString('hex'), {
 });
 const onlineUsers = new Map();
 const aiRepliesInFlight = new Set();
+let stateVersion = new Date().toISOString();
+const touchState = () => {
+  stateVersion = new Date().toISOString();
+};
 const app = express();
 const httpServer = createServer(app);
 const io = new SocketServer(httpServer, {
   path: '/socket.io',
   serveClient: false,
+  allowRequest: (req, callback) => {
+    const origin = req.headers.origin;
+    if (!origin && !production) return callback(null, true);
+    const forwardedProto = trustProxy
+      ? String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim()
+      : '';
+    const protocol = forwardedProto || (req.socket?.encrypted ? 'https' : 'http');
+    const adapter = {
+      protocol,
+      get: (name) => req.headers[name.toLowerCase()],
+    };
+    return callback(null, sameOriginRequest(adapter, allowedOrigins));
+  },
 });
 const PgSessionStore = connectPgSimple(session);
 const sessionMiddleware = session({
@@ -82,7 +111,7 @@ const sessionMiddleware = session({
   },
 });
 
-if (process.env.TRUST_PROXY === 'true') app.set('trust proxy', 1);
+if (trustProxy) app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use(
   helmet({
@@ -91,31 +120,45 @@ app.use(
         defaultSrc: ["'self'"],
         baseUri: ["'self'"],
         connectSrc: ["'self'", 'ws:', 'wss:'],
-        fontSrc: ["'self'", 'data:'],
+        fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com'],
         formAction: ["'self'"],
         frameAncestors: ["'none'"],
         imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
         objectSrc: ["'none'"],
         scriptSrc: ["'self'"],
-        styleSrc: ["'self'", "'unsafe-inline'"],
+        styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
       },
     },
     referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
     hsts: production ? undefined : false,
   }),
 );
+const apiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: Number(process.env.API_RATE_LIMIT_PER_MIN) || 300,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'Terlalu banyak permintaan. Coba lagi sebentar.' },
+});
+app.use('/api', apiLimiter);
 app.use(express.json({ limit: '1mb', type: 'application/json' }));
 app.use('/api', (request, response, next) => {
   response.set('Cache-Control', 'no-store');
   next();
 });
 app.use((request, response, next) => {
-  if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) && !sameOriginRequest(request)) {
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) && !sameOriginRequest(request, allowedOrigins)) {
     return response.status(403).json({ error: 'Permintaan lintas-origin ditolak.' });
   }
   next();
 });
 app.use(sessionMiddleware);
+app.param('id', (request, response, next, value) => {
+  if (!isValidUuid(value)) {
+    return next(httpError(400, 'ID tidak valid.', 'INVALID_ID'));
+  }
+  next();
+});
 
 io.engine.use(sessionMiddleware);
 io.use(async (socket, next) => {
@@ -130,7 +173,15 @@ io.use(async (socket, next) => {
     if (!user || !user.active || user.auth_version !== storedSession.authVersion) {
       return next(new Error('Unauthorized'));
     }
-    socket.data.user = publicUser(user);
+    let accountIds = [];
+    if (user.role !== 'admin') {
+      const accountResult = await pool.query(
+        'SELECT account_id FROM user_accounts WHERE user_id = $1',
+        [user.id],
+      );
+      accountIds = accountResult.rows.map((row) => row.account_id);
+    }
+    socket.data.user = publicUser({ ...user, accounts: accountIds });
     next();
   } catch (error) {
     next(error);
@@ -148,6 +199,22 @@ const loginLimiter = rateLimit({
   message: { error: 'Terlalu banyak percobaan masuk. Coba lagi dalam 15 menit.' },
 });
 
+const passwordLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'Terlalu banyak percobaan ubah password. Coba lagi dalam 15 menit.' },
+});
+
+const actionLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 40,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'Terlalu banyak aksi dalam waktu singkat. Coba lagi sebentar.' },
+});
+
 function httpError(status, message, code) {
   const error = new Error(message);
   error.status = status;
@@ -156,7 +223,35 @@ function httpError(status, message, code) {
 }
 
 function currentPresence() {
-  return Array.from(onlineUsers.keys(), (userId) => ({ userId }));
+  return Array.from(onlineUsers.entries(), ([userId, info]) => ({ userId, since: info.since }));
+}
+
+function emitAccountSync(accountId, payload) {
+  touchState();
+  if (accountId) {
+    io.to('role:admin').to(`account:${accountId}`).emit('sync', payload);
+  } else {
+    io.emit('sync', payload);
+  }
+}
+
+function disconnectUserSockets(userId) {
+  const entry = onlineUsers.get(userId);
+  if (!entry) return;
+  for (const socketId of entry.sockets) {
+    io.sockets.sockets.get(socketId)?.disconnect(true);
+  }
+}
+
+async function logActivity(userId, kind, text, accountId = null) {
+  try {
+    await pool.query(
+      'INSERT INTO activity (user_id, kind, detail) VALUES ($1, $2, $3::jsonb)',
+      [userId || null, kind, JSON.stringify({ text, ...(accountId ? { accountId } : {}) })],
+    );
+  } catch (error) {
+    console.error('Failed to record activity:', error.message);
+  }
 }
 
 function invalidateSession(request) {
@@ -218,11 +313,14 @@ function formatTicket(row) {
     id: row.id,
     code: row.code,
     chatId: row.chat_id,
+    contactName: row.contact_name || '',
+    accountId: row.account_id || null,
     subject: row.subject,
     description: row.description,
     status: row.status,
     priority: row.priority,
     assignee: row.assignee || '',
+    assigneeName: row.assignee_name || '',
     createdAt: new Date(row.created_at).getTime(),
     updatedAt: new Date(row.updated_at).getTime(),
   };
@@ -350,7 +448,9 @@ async function maybeReplyWithGemini(accountId, chatId, incomingText) {
       'UPDATE chats SET last_preview = $1, last_message_at = $2, updated_at = now() WHERE id = $3',
       [generated.text.slice(0, 300), inserted.rows[0].created_at, chatId],
     );
-    io.emit('sync', { type: 'message', chatId, accountId });
+    io.to('role:admin').to(`account:${accountId}`).emit('sync', { type: 'message', chatId, accountId });
+    await logActivity(null, 'bot', `AI membalas chat di akun ${accountId.slice(0, 8)}`, accountId);
+    touchState();
   } catch (error) {
     console.error('AI reply failed:', friendlyGeminiError(error));
   } finally {
@@ -359,35 +459,93 @@ async function maybeReplyWithGemini(accountId, chatId, incomingText) {
   }
 }
 
-async function handleWhatsAppMessage(accountId, message) {
+function toUnixSeconds(timestamp) {
+  const numeric = Number(timestamp);
+  return Number.isFinite(numeric) && numeric > 0 ? numeric : Math.floor(Date.now() / 1000);
+}
+
+async function handleWhatsAppMessage(accountId, message, { allowAiReply = true } = {}) {
   const jid = message?.key?.remoteJid;
   if (!jid || message.key.fromMe || jid === 'status@broadcast' || jid.endsWith('@broadcast')) return;
-  const text = extractWhatsAppText(message).trim();
-  if (!text) return;
+  const extracted = extractWhatsAppMessage(message);
+  const text = extracted.text.trim();
+  if (!text && !extracted.mediaType) return;
+  let mediaUrl = extracted.mediaUrl;
+  if (extracted.mediaType === 'image' || extracted.mediaType === 'sticker') {
+    try {
+      const buffer = await downloadWhatsAppMedia(accountId, message);
+      if (Buffer.isBuffer(buffer) && buffer.length <= 10 * 1024 * 1024) {
+        mediaUrl = await saveWhatsAppMedia(buffer, extracted.mimeType);
+      } else {
+        console.warn('Skipped oversized incoming WhatsApp media.');
+      }
+    } catch (error) {
+      console.error('Failed to download incoming WhatsApp image:', error.message);
+    }
+  }
+  const preview = text || (extracted.mediaType === 'location' ? '📍 Lokasi dibagikan' : 'Gambar');
   const name = String(message.pushName || '').trim().slice(0, 120);
   const providerId = message.key.id || null;
+  const msgSeconds = toUnixSeconds(message.messageTimestamp);
   const result = await pool.query(
     `INSERT INTO chats (account_id, name, wa_jid, is_group, last_preview, last_message_at, unread)
-     VALUES ($1, $2, $3, $4, $5, to_timestamp($6), 1)
+     VALUES ($1, $2, $3, $4, $5, to_timestamp($6), 0)
      ON CONFLICT (account_id, wa_jid) DO UPDATE SET
        name = CASE WHEN EXCLUDED.name = '' THEN chats.name ELSE EXCLUDED.name END,
-       last_preview = EXCLUDED.last_preview,
-       last_message_at = EXCLUDED.last_message_at,
+       archived_at = NULL,
        updated_at = now()
      RETURNING id`,
-    [accountId, name, jid, jid.endsWith('@g.us'), text.slice(0, 300), Number(message.messageTimestamp) || Date.now() / 1000],
+    [accountId, name, jid, jid.endsWith('@g.us'), preview.slice(0, 300), msgSeconds],
   );
   const chatId = result.rows[0].id;
-  const inserted = await pool.query(
-    `INSERT INTO messages (chat_id, provider_message_id, from_me, text, ack)
-     VALUES ($1, $2, false, $3, 'received')
-     ON CONFLICT (provider_message_id) DO NOTHING RETURNING id`,
-    [chatId, providerId, text],
+  try {
+    const inserted = await pool.query(
+      `INSERT INTO messages (chat_id, provider_message_id, from_me, text, ack, media_url, media_type)
+       VALUES ($1, $2, false, $3, 'received', $4, $5)
+       ON CONFLICT (provider_message_id) DO NOTHING RETURNING id`,
+      [chatId, providerId, text, mediaUrl, extracted.mediaType],
+    );
+    if (!inserted.rowCount) {
+      if (mediaUrl && !mediaUrl.startsWith('http')) await removeWhatsAppMedia(mediaUrl);
+      return;
+    }
+  } catch (error) {
+    if (mediaUrl && !mediaUrl.startsWith('http')) await removeWhatsAppMedia(mediaUrl);
+    throw error;
+  }
+  await pool.query(
+    `UPDATE chats
+     SET last_preview = $1,
+         last_message_at = GREATEST(COALESCE(last_message_at, to_timestamp(0)), to_timestamp($2)),
+         unread = unread + 1,
+         archived_at = NULL,
+         updated_at = now()
+     WHERE id = $3`,
+    [preview.slice(0, 300), msgSeconds, chatId],
   );
-  if (!inserted.rowCount) return;
-  await pool.query('UPDATE chats SET unread = unread + 1 WHERE id = $1', [chatId]);
-  io.emit('sync', { type: 'message', chatId, accountId });
-  await maybeReplyWithGemini(accountId, chatId, text);
+  emitAccountSync(accountId, { type: 'message', chatId, accountId });
+  if (allowAiReply && text && extracted.mediaType !== 'location') {
+    await maybeReplyWithGemini(accountId, chatId, text);
+  }
+}
+
+async function handleWhatsAppMessageUpdate(accountId, updates) {
+  const statusMap = { 2: 'sent', 3: 'delivered', 4: 'read', 5: 'read' };
+  for (const item of updates || []) {
+    const providerId = item?.key?.id;
+    const nextAck = statusMap[item?.update?.status];
+    if (!providerId || !nextAck) continue;
+    const { rows } = await pool.query(
+      `UPDATE messages m SET ack = $1
+       FROM chats c
+       WHERE m.provider_message_id = $2 AND c.id = m.chat_id AND c.account_id = $3
+       RETURNING m.chat_id`,
+      [nextAck, providerId, accountId],
+    );
+    if (rows[0]) {
+      emitAccountSync(accountId, { type: 'message', chatId: rows[0].chat_id, accountId, reason: 'ack' });
+    }
+  }
 }
 
 async function deleteRemoteChat(chat) {
@@ -404,7 +562,7 @@ async function deleteRemoteChat(chat) {
   }));
   await deleteWhatsAppChat(chat.account_id, chat.wa_jid, lastMessages);
   await pool.query('UPDATE chats SET archived_at = now(), updated_at = now() WHERE id = $1', [chat.id]);
-  io.emit('sync', { type: 'chat', chatId: chat.id, accountId: chat.account_id });
+  emitAccountSync(chat.account_id, { type: 'chat', chatId: chat.id, accountId: chat.account_id, reason: 'chat-deleted' });
 }
 
 async function getQuotedMessage(chatId, messageId) {
@@ -554,7 +712,7 @@ app.post(
   },
 );
 
-app.post('/api/auth/password', loadUser, asyncRoute(async (request, response) => {
+app.post('/api/auth/password', passwordLimiter, loadUser, asyncRoute(async (request, response) => {
   const currentPassword = request.body?.currentPassword;
   const newPassword = request.body?.newPassword;
   if (typeof currentPassword !== 'string' || currentPassword.length > 1024) {
@@ -582,8 +740,11 @@ app.post('/api/auth/password', loadUser, asyncRoute(async (request, response) =>
 }));
 
 app.get('/api/state', loadUser, asyncRoute(async (request, response) => {
+  if (request.query.since && request.query.since === stateVersion) {
+    return response.set('x-state-version', stateVersion).status(304).end();
+  }
   const values = [request.user.role, request.user.id];
-  const [accountsResult, chatRowsResult, chatStatsResult, ticketsResult, ticketStatsResult, settingsResult, userResult, todayMessagesResult, dailyMessagesResult] = await Promise.all([
+  const [accountsResult, chatRowsResult, chatStatsResult, ticketsResult, ticketStatsResult, settingsResult, userResult, todayMessagesResult, dailyMessagesResult, activityResult, agentsResult] = await Promise.all([
     pool.query(
       `SELECT a.* FROM accounts a
        WHERE $1 = 'admin' OR EXISTS (
@@ -622,11 +783,13 @@ app.get('/api/state', loadUser, asyncRoute(async (request, response) => {
       values,
     ),
     pool.query(
-      `SELECT t.* FROM tickets t
+      `SELECT t.*, c.name AS contact_name, c.account_id, u.name AS assignee_name
+       FROM tickets t
+       LEFT JOIN chats c ON c.id = t.chat_id
+       LEFT JOIN users u ON u.id = t.assignee
        WHERE $1 = 'admin' OR EXISTS (
-         SELECT 1 FROM chats c
-         JOIN user_accounts ua ON ua.account_id = c.account_id
-         WHERE c.id = t.chat_id AND ua.user_id = $2
+         SELECT 1 FROM user_accounts ua
+         WHERE ua.account_id = c.account_id AND ua.user_id = $2
            AND (t.assignee IS NULL OR t.assignee = $2)
        )
        ORDER BY t.updated_at DESC LIMIT 500`,
@@ -667,6 +830,24 @@ app.get('/api/state', loadUser, asyncRoute(async (request, response) => {
        FROM days LEFT JOIN totals ON totals.day = days.day ORDER BY days.day`,
       values,
     ),
+    pool.query(
+      `SELECT id, kind, detail, created_at FROM activity
+       WHERE $1 = 'admin'
+          OR (detail ? 'accountId' AND EXISTS (
+            SELECT 1 FROM user_accounts ua WHERE ua.user_id = $2 AND ua.account_id::text = detail->>'accountId'
+          ))
+       ORDER BY created_at DESC LIMIT 20`,
+      values,
+    ),
+    request.user.role === 'admin'
+      ? pool.query(
+          `SELECT u.id, u.name, u.username,
+                  COALESCE(array_agg(ua.account_id) FILTER (WHERE ua.account_id IS NOT NULL), '{}') AS accounts
+           FROM users u LEFT JOIN user_accounts ua ON ua.user_id = u.id
+           WHERE u.active = true AND u.role = 'agent'
+           GROUP BY u.id ORDER BY u.name ASC`,
+        )
+      : Promise.resolve({ rows: [] }),
   ]);
   const accounts = accountsResult.rows.map(formatAccount);
   const chatsByAccount = new Map(accounts.map((account) => [account.id, []]));
@@ -692,14 +873,20 @@ app.get('/api/state', loadUser, asyncRoute(async (request, response) => {
   );
   const unread = chatStatsResult.rows.reduce((total, row) => total + row.unread, 0);
   const totalChats = chatStatsResult.rows.reduce((total, row) => total + row.chats, 0);
-  response.json({
-    stateVersion: new Date().toISOString(),
+  response.set('x-state-version', stateVersion).json({
+    stateVersion,
     me: publicUser(request.user),
     accounts,
     chats,
     chatPages,
     tickets,
-    activity: [],
+    agents: agentsResult.rows,
+    activity: activityResult.rows.map((row) => ({
+      id: String(row.id),
+      kind: row.kind,
+      text: row.detail?.text || row.kind,
+      at: new Date(row.created_at).getTime(),
+    })),
     stats: {
       unread,
       unreadByAccount,
@@ -758,6 +945,9 @@ app.post('/api/users', loadUser, requireAdmin, asyncRoute(async (request, respon
     throw httpError(400, `Password harus ${PASSWORD_MIN_LENGTH}–1024 karakter.`);
   }
   const accounts = Array.isArray(request.body?.accounts) ? request.body.accounts : [];
+  if (accounts.some((accountId) => !isValidUuid(accountId))) {
+    throw httpError(400, 'Daftar akun pengguna tidak valid.');
+  }
   const passwordHash = await argon2.hash(password, { type: argon2.argon2id });
   const client = await pool.connect();
   let user;
@@ -785,7 +975,9 @@ app.post('/api/users', loadUser, requireAdmin, asyncRoute(async (request, respon
   } finally {
     client.release();
   }
-  response.status(201).json({ user: publicUser(user) });
+  touchState();
+  await logActivity(request.user.id, 'user', `Menambahkan akun ${user.name} (@${user.username})`);
+  response.status(201).json({ user: publicUser({ ...user, accounts }) });
 }));
 
 app.patch('/api/users/:id', loadUser, requireAdmin, asyncRoute(async (request, response) => {
@@ -849,7 +1041,7 @@ app.patch('/api/users/:id', loadUser, requireAdmin, asyncRoute(async (request, r
     );
     updated = result.rows[0];
     if (patch.accounts !== undefined) {
-      if (!Array.isArray(patch.accounts) || patch.accounts.some((value) => typeof value !== 'string')) {
+      if (!Array.isArray(patch.accounts) || patch.accounts.some((value) => !isValidUuid(value))) {
         throw httpError(400, 'Daftar akun pengguna tidak valid.');
       }
       await client.query('DELETE FROM user_accounts WHERE user_id = $1', [id]);
@@ -867,6 +1059,10 @@ app.patch('/api/users/:id', loadUser, requireAdmin, asyncRoute(async (request, r
     throw error;
   } finally {
     client.release();
+  }
+  touchState();
+  if (!updated.active || patch.role !== undefined || patch.accounts !== undefined) {
+    disconnectUserSockets(id);
   }
   response.json({ user: publicUser(updated) });
 }));
@@ -890,15 +1086,20 @@ app.post('/api/users/:id/password', loadUser, requireAdmin, asyncRoute(async (re
       [request.user.id],
     );
     await createSession(request, rows[0]);
+  } else {
+    disconnectUserSockets(request.params.id);
   }
   response.json({ ok: true });
 }));
 
 app.get('/api/chats', loadUser, asyncRoute(async (request, response) => {
   const accountId = request.query.accountId || null;
-  if (accountId) await ensureAccountAccess(request.user, accountId);
+  if (accountId) {
+    if (!isValidUuid(accountId)) throw httpError(400, 'ID akun tidak valid.', 'INVALID_ID');
+    await ensureAccountAccess(request.user, accountId);
+  }
   const query = request.query.q
-    ? cleanText(request.query.q, 'Pencarian', 200, { optional: true })
+    ? escapeLikePattern(cleanText(request.query.q, 'Pencarian', 200, { optional: true }))
     : '';
   let cursor;
   try {
@@ -918,7 +1119,7 @@ app.get('/api/chats', loadUser, asyncRoute(async (request, response) => {
        AND ($3::uuid IS NULL OR c.account_id = $3)
        AND ($4::timestamptz IS NULL OR
             (COALESCE(c.last_message_at, c.created_at), c.id) < ($4::timestamptz, $5::uuid))
-       AND ($6 = '' OR c.name ILIKE '%' || $6 || '%' OR c.last_preview ILIKE '%' || $6 || '%')
+       AND ($6 = '' OR c.name ILIKE '%' || $6 || '%' ESCAPE '\\' OR c.last_preview ILIKE '%' || $6 || '%' ESCAPE '\\')
      ORDER BY sort_time DESC, c.id DESC
      LIMIT $7`,
     [
@@ -947,10 +1148,22 @@ app.get('/api/chats/:id/messages', loadUser, asyncRoute(async (request, response
   }
   const limit = Math.min(Math.max(Number(request.query.limit) || 50, 1), 300);
   const cursorId = request.query.before || request.query.after || null;
-  if (cursorId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cursorId)) {
+  if (cursorId && !isValidUuid(cursorId)) {
     throw httpError(400, 'Cursor pesan tidak valid.');
   }
-  const after = Boolean(request.query.after);
+  let resetRequired = false;
+  let effectiveCursorId = cursorId;
+  if (cursorId) {
+    const cursorCheck = await pool.query(
+      'SELECT 1 FROM messages WHERE id = $1 AND chat_id = $2',
+      [cursorId, request.params.id],
+    );
+    if (!cursorCheck.rowCount) {
+      resetRequired = true;
+      effectiveCursorId = null;
+    }
+  }
+  const after = !resetRequired && Boolean(request.query.after);
   const direction = after ? 'ASC' : 'DESC';
   const { rows } = await pool.query(
     `SELECT id, chat_id, from_me, text, created_at, deleted, revoked,
@@ -963,7 +1176,7 @@ app.get('/api/chats/:id/messages', loadUser, asyncRoute(async (request, response
               SELECT created_at, id FROM messages WHERE id = $2::uuid AND chat_id = $1
             ))
      ORDER BY created_at ${direction}, id ${direction} LIMIT $3`,
-    [request.params.id, cursorId, limit + 1],
+    [request.params.id, effectiveCursorId, limit + 1],
   );
   const hasMore = rows.length > limit;
   const messages = rows.slice(0, limit);
@@ -998,7 +1211,7 @@ app.get('/api/chats/:id/messages', loadUser, asyncRoute(async (request, response
     hasMore: !after && hasMore,
     hasMoreOlder: !after && hasMore,
     hasMoreNewer: after && hasMore,
-    resetRequired: false,
+    resetRequired,
   });
 }));
 
@@ -1008,6 +1221,7 @@ app.post('/api/chats/:id/read', loadUser, asyncRoute(async (request, response) =
     'UPDATE chats SET unread = 0, updated_at = now() WHERE id = $1',
     [request.params.id],
   );
+  touchState();
   response.json({ ok: true });
 }));
 
@@ -1024,6 +1238,7 @@ app.post('/api/chats/:id/mode', loadUser, asyncRoute(async (request, response) =
     'UPDATE chats SET mode_override = $1, updated_at = now() WHERE id = $2',
     [mode, request.params.id],
   );
+  touchState();
   response.json({ ok: true });
 }));
 
@@ -1045,21 +1260,21 @@ app.patch('/api/chats/:id', loadUser, asyncRoute(async (request, response) => {
      WHERE id = $4 RETURNING *`,
     [name, Object.hasOwn(patch, 'label'), label, request.params.id],
   );
+  touchState();
   response.json({ chat: formatChat({ ...rows[0], account_mode: chat.account_mode }) });
 }));
 
-app.delete('/api/chats/bulk-delete', loadUser, asyncRoute(async (request, response) => {
+app.delete('/api/chats/bulk-delete', loadUser, requireAdmin, asyncRoute(async (request, response) => {
   const ids = request.body?.ids;
-  if (!Array.isArray(ids) || ids.length < 1 || ids.length > 100 || ids.some((id) => typeof id !== 'string')) {
-    throw httpError(400, 'Pilih antara 1 dan 100 percakapan.');
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > 100 || ids.some((id) => !isValidUuid(id))) {
+    throw httpError(400, 'Pilih antara 1 dan 100 percakapan yang valid.');
   }
   const uniqueIds = [...new Set(ids)];
   if (request.body?.remote) {
     const { rows: accessible } = await pool.query(
       `SELECT c.id, c.account_id, c.wa_jid, c.is_group FROM chats c
-       WHERE c.id = ANY($1::uuid[]) AND
-       ($2 = 'admin' OR EXISTS (SELECT 1 FROM user_accounts ua WHERE ua.user_id = $3 AND ua.account_id = c.account_id))`,
-      [uniqueIds, request.user.role, request.user.id],
+       WHERE c.id = ANY($1::uuid[])`,
+      [uniqueIds],
     );
     const deleted = [];
     const failed = [];
@@ -1072,19 +1287,18 @@ app.delete('/api/chats/bulk-delete', loadUser, asyncRoute(async (request, respon
       }
     }
     const accessibleIds = new Set(accessible.map((chat) => chat.id));
-    for (const id of uniqueIds) if (!accessibleIds.has(id)) failed.push({ id, error: 'Percakapan tidak ditemukan atau akses ditolak.' });
+    for (const id of uniqueIds) if (!accessibleIds.has(id)) failed.push({ id, error: 'Percakapan tidak ditemukan.' });
+    touchState();
     return response.json({ deleted: deleted.length, failed });
   }
   const { rows } = await pool.query(
     `UPDATE chats c SET archived_at = now(), updated_at = now()
      WHERE c.id = ANY($1::uuid[])
-       AND ($2 = 'admin' OR EXISTS (
-         SELECT 1 FROM user_accounts ua WHERE ua.user_id = $3 AND ua.account_id = c.account_id
-       ))
      RETURNING c.id`,
-    [uniqueIds, request.user.role, request.user.id],
+    [uniqueIds],
   );
   const deletedIds = new Set(rows.map((row) => row.id));
+  touchState();
   response.json({
     deleted: rows.length,
     failed: uniqueIds.filter((id) => !deletedIds.has(id)).map((id) => ({ id })),
@@ -1094,8 +1308,8 @@ app.delete('/api/chats/bulk-delete', loadUser, asyncRoute(async (request, respon
 app.post('/api/chats/bulk-label', loadUser, asyncRoute(async (request, response) => {
   const ids = request.body?.ids;
   const label = request.body?.label;
-  if (!Array.isArray(ids) || ids.length < 1 || ids.length > 100 || ids.some((id) => typeof id !== 'string')) {
-    throw httpError(400, 'Pilih antara 1 dan 100 percakapan.');
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > 100 || ids.some((id) => !isValidUuid(id))) {
+    throw httpError(400, 'Pilih antara 1 dan 100 percakapan yang valid.');
   }
   if (!['follow_up', 'lost', null, ''].includes(label)) {
     throw httpError(400, 'Label percakapan tidak valid.');
@@ -1111,40 +1325,40 @@ app.post('/api/chats/bulk-label', loadUser, asyncRoute(async (request, response)
     [label || null, uniqueIds, request.user.role, request.user.id],
   );
   const updatedIds = new Set(rows.map((row) => row.id));
+  touchState();
   response.json({
     updated: rows.length,
     failed: uniqueIds.filter((id) => !updatedIds.has(id)).map((id) => ({ id })),
   });
 }));
 
-app.delete('/api/chats/:id', loadUser, asyncRoute(async (request, response) => {
+app.delete('/api/chats/:id', loadUser, requireAdmin, asyncRoute(async (request, response) => {
+  const chat = await getAccessibleChat(request.user, request.params.id);
   if (request.body?.remote) {
-    const chat = await getAccessibleChat(request.user, request.params.id);
     await deleteRemoteChat(chat);
+    touchState();
     return response.json({ ok: true });
   }
-  await getAccessibleChat(request.user, request.params.id);
   await pool.query(
     'UPDATE chats SET archived_at = now(), updated_at = now() WHERE id = $1',
     [request.params.id],
   );
+  emitAccountSync(chat.account_id, { type: 'chat', chatId: chat.id, accountId: chat.account_id, reason: 'chat-deleted' });
   response.json({ ok: true });
 }));
 
-app.delete('/api/messages/:id', loadUser, asyncRoute(async (request, response) => {
+app.delete('/api/messages/:id', loadUser, requireAdmin, asyncRoute(async (request, response) => {
   const result = await pool.query(
     `UPDATE messages m SET deleted = true, text = ''
      FROM chats c
      WHERE m.id = $1 AND c.id = m.chat_id
-       AND ($2 = 'admin' OR EXISTS (
-         SELECT 1 FROM user_accounts ua WHERE ua.user_id = $3 AND ua.account_id = c.account_id
-       ))
-     RETURNING m.id, m.media_url`,
-    [request.params.id, request.user.role, request.user.id],
+     RETURNING m.id, m.media_url, m.chat_id, c.account_id`,
+    [request.params.id],
   );
   if (!result.rowCount) throw httpError(404, 'Pesan tidak ditemukan.', 'NOT_FOUND');
   if (result.rows[0].media_url) await removeWhatsAppMedia(result.rows[0].media_url).catch(() => {});
   await pool.query('UPDATE messages SET media_url = NULL WHERE id = $1', [result.rows[0].id]);
+  emitAccountSync(result.rows[0].account_id, { type: 'message', chatId: result.rows[0].chat_id, accountId: result.rows[0].account_id, reason: 'edited' });
   response.json({ ok: true });
 }));
 
@@ -1153,7 +1367,8 @@ app.patch('/api/messages/:id', loadUser, asyncRoute(async (request, response) =>
   const { rows } = await pool.query(
     `SELECT m.id, m.chat_id, m.provider_message_id, c.account_id, c.wa_jid
      FROM messages m JOIN chats c ON c.id = m.chat_id
-     WHERE m.id = $1 AND m.from_me = true AND m.provider_message_id IS NOT NULL
+     WHERE m.id = $1 AND m.from_me = true AND m.deleted = false AND m.revoked = false
+       AND m.provider_message_id IS NOT NULL
        AND m.created_at >= now() - interval '15 minutes'
        AND ($2 = 'admin' OR EXISTS (SELECT 1 FROM user_accounts ua WHERE ua.user_id = $3 AND ua.account_id = c.account_id))`,
     [request.params.id, request.user.role, request.user.id],
@@ -1162,7 +1377,7 @@ app.patch('/api/messages/:id', loadUser, asyncRoute(async (request, response) =>
   if (!message) throw httpError(404, 'Pesan tidak ditemukan atau tidak dapat diedit.', 'NOT_FOUND');
   await editWhatsAppMessage(message.account_id, message.wa_jid, message.provider_message_id, text);
   await pool.query('UPDATE messages SET text = $1, ack = \'sent\' WHERE id = $2', [text, message.id]);
-  io.emit('sync', { type: 'message', chatId: message.chat_id, accountId: message.account_id });
+  emitAccountSync(message.account_id, { type: 'message', chatId: message.chat_id, accountId: message.account_id, reason: 'edited' });
   response.json({ ok: true });
 }));
 
@@ -1191,6 +1406,7 @@ app.patch('/api/accounts/:id', loadUser, requireAdmin, asyncRoute(async (request
     [label, mode, knowledge, request.params.id],
   );
   if (!rows[0]) throw httpError(404, 'Akun tidak ditemukan.', 'NOT_FOUND');
+  touchState();
   response.json({ account: formatAccount(rows[0]) });
 }));
 
@@ -1202,11 +1418,14 @@ app.post('/api/tickets', loadUser, asyncRoute(async (request, response) => {
     throw httpError(400, 'Prioritas tiket tidak valid.');
   }
   const chatId = request.body?.chatId;
-  if (typeof chatId !== 'string' || !chatId) {
+  if (!isValidUuid(chatId)) {
     throw httpError(400, 'Tiket harus terkait ke percakapan yang dapat diakses.');
   }
   const chat = await getAccessibleChat(request.user, chatId);
   const assignee = request.body?.assignee || null;
+  if (assignee !== null && !isValidUuid(assignee)) {
+    throw httpError(400, 'ID agen penanggung jawab tidak valid.');
+  }
   if (assignee && request.user.role !== 'admin') {
     throw httpError(403, 'Hanya administrator yang dapat menetapkan penanggung jawab tiket.', 'FORBIDDEN');
   }
@@ -1224,9 +1443,15 @@ app.post('/api/tickets', loadUser, asyncRoute(async (request, response) => {
   }
   const code = `LS-${randomUUID().slice(0, 8).toUpperCase()}`;
   const { rows } = await pool.query(
-    `INSERT INTO tickets (code, chat_id, subject, description, priority, assignee, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)
-     RETURNING *`,
+    `WITH inserted AS (
+       INSERT INTO tickets (code, chat_id, subject, description, priority, assignee, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING *
+     )
+     SELECT t.*, c.name AS contact_name, c.account_id, u.name AS assignee_name
+     FROM inserted t
+     LEFT JOIN chats c ON c.id = t.chat_id
+     LEFT JOIN users u ON u.id = t.assignee`,
     [
       code,
       chatId,
@@ -1237,6 +1462,8 @@ app.post('/api/tickets', loadUser, asyncRoute(async (request, response) => {
       request.user.id,
     ],
   );
+  touchState();
+  await logActivity(request.user.id, 'ticket', `Tiket ${code} dibuat: ${subject}`, chat.account_id);
   response.status(201).json({ ticket: formatTicket(rows[0]) });
 }));
 
@@ -1252,57 +1479,70 @@ app.patch('/api/tickets/:id', loadUser, asyncRoute(async (request, response) => 
   if (patch.priority !== undefined && !['low', 'normal', 'high', 'urgent'].includes(patch.priority)) {
     throw httpError(400, 'Prioritas tiket tidak valid.');
   }
-  if (Object.hasOwn(patch, 'assignee') && request.user.role !== 'admin') {
+  const existingTicketResult = await pool.query(
+    `SELECT t.id, t.chat_id, t.assignee, c.account_id
+     FROM tickets t LEFT JOIN chats c ON c.id = t.chat_id
+     WHERE t.id = $1`,
+    [request.params.id],
+  );
+  const existingTicket = existingTicketResult.rows[0];
+  if (!existingTicket) {
+    throw httpError(404, 'Tiket tidak ditemukan atau akses ditolak.', 'NOT_FOUND');
+  }
+  const hasAssigneeField = Object.hasOwn(patch, 'assignee');
+  const requestedAssignee = patch.assignee || null;
+  if (requestedAssignee !== null && !isValidUuid(requestedAssignee)) {
+    throw httpError(400, 'ID agen penanggung jawab tidak valid.');
+  }
+  const assigneeChanged = hasAssigneeField && (requestedAssignee || null) !== (existingTicket.assignee || null);
+  if (assigneeChanged && request.user.role !== 'admin') {
     throw httpError(403, 'Hanya administrator yang dapat menetapkan penanggung jawab tiket.', 'FORBIDDEN');
   }
   const subject = patch.subject === undefined ? null : cleanText(patch.subject, 'Subjek tiket', 200);
   const description = patch.description === undefined
     ? null
     : cleanText(patch.description, 'Deskripsi', 10000, { optional: true });
-  const requestedAssignee = patch.assignee || null;
-  if (requestedAssignee) {
-    const ticketChat = await pool.query(
-      'SELECT chat_id FROM tickets WHERE id = $1',
-      [request.params.id],
-    );
-    if (!ticketChat.rows[0]?.chat_id) {
+  if (requestedAssignee && assigneeChanged) {
+    if (!existingTicket.chat_id || !existingTicket.account_id) {
       throw httpError(400, 'Tiket ini tidak terhubung ke percakapan yang aktif.');
     }
-    const chat = await pool.query(
-      'SELECT account_id FROM chats WHERE id = $1',
-      [ticketChat.rows[0].chat_id],
-    );
     const assignedUser = await pool.query(
       `SELECT 1 FROM users u
        JOIN user_accounts ua ON ua.user_id = u.id
        WHERE u.id = $1 AND u.active = true AND u.role = 'agent'
          AND ua.account_id = $2`,
-      [requestedAssignee, chat.rows[0]?.account_id],
+      [requestedAssignee, existingTicket.account_id],
     );
     if (!assignedUser.rowCount) {
       throw httpError(400, 'Agen penanggung jawab harus aktif dan memiliki akses ke akun percakapan.');
     }
   }
   const { rows } = await pool.query(
-    `UPDATE tickets
-     SET subject = COALESCE($1, subject), description = COALESCE($2, description),
-         status = COALESCE($3, status), priority = COALESCE($4, priority),
-         assignee = CASE WHEN $5::boolean THEN $6::uuid ELSE assignee END,
-         updated_at = now()
-     WHERE id = $7
-       AND ($9 = 'admin' OR EXISTS (
-         SELECT 1 FROM chats c
-         JOIN user_accounts ua ON ua.account_id = c.account_id
-         WHERE c.id = tickets.chat_id AND ua.user_id = $8
-           AND (tickets.assignee IS NULL OR tickets.assignee = $8)
-       ))
-     RETURNING *`,
+    `WITH updated AS (
+       UPDATE tickets
+       SET subject = COALESCE($1, subject), description = COALESCE($2, description),
+           status = COALESCE($3, status), priority = COALESCE($4, priority),
+           assignee = CASE WHEN $5::boolean THEN $6::uuid ELSE assignee END,
+           updated_at = now()
+       WHERE id = $7
+         AND ($9 = 'admin' OR EXISTS (
+           SELECT 1 FROM chats c
+           JOIN user_accounts ua ON ua.account_id = c.account_id
+           WHERE c.id = tickets.chat_id AND ua.user_id = $8
+             AND (tickets.assignee IS NULL OR tickets.assignee = $8)
+         ))
+       RETURNING *
+     )
+     SELECT t.*, c.name AS contact_name, c.account_id, u.name AS assignee_name
+     FROM updated t
+     LEFT JOIN chats c ON c.id = t.chat_id
+     LEFT JOIN users u ON u.id = t.assignee`,
     [
       subject,
       description,
       patch.status || null,
       patch.priority || null,
-      Object.hasOwn(patch, 'assignee'),
+      assigneeChanged,
       requestedAssignee,
       request.params.id,
       request.user.id,
@@ -1310,12 +1550,15 @@ app.patch('/api/tickets/:id', loadUser, asyncRoute(async (request, response) => 
     ],
   );
   if (!rows[0]) throw httpError(404, 'Tiket tidak ditemukan atau akses ditolak.', 'NOT_FOUND');
+  touchState();
+  await logActivity(request.user.id, 'ticket', `Tiket ${rows[0].code} diperbarui (${rows[0].status})`, existingTicket.account_id);
   response.json({ ticket: formatTicket(rows[0]) });
 }));
 
 app.delete('/api/tickets/:id', loadUser, requireAdmin, asyncRoute(async (request, response) => {
   const result = await pool.query('DELETE FROM tickets WHERE id = $1', [request.params.id]);
   if (!result.rowCount) throw httpError(404, 'Tiket tidak ditemukan.', 'NOT_FOUND');
+  touchState();
   response.json({ ok: true });
 }));
 
@@ -1349,7 +1592,8 @@ app.patch('/api/settings', loadUser, requireAdmin, asyncRoute(async (request, re
           throw httpError(400, 'replyDelayMs tidak valid.');
         }
       } else {
-        normalized = cleanText(value, key, key === 'systemPrompt' || key === 'knowledge' ? 10000 : 100, {
+        const maxLength = key === 'knowledge' ? 12000 : key === 'systemPrompt' ? 10000 : 100;
+        normalized = cleanText(value, key, maxLength, {
           optional: true,
         });
       }
@@ -1368,12 +1612,17 @@ app.patch('/api/settings', loadUser, requireAdmin, asyncRoute(async (request, re
   } finally {
     client.release();
   }
+  touchState();
+  await logActivity(request.user.id, 'settings', 'Pengaturan AI diperbarui');
   response.json({ ok: true });
 }));
 
-app.post('/api/chats/:id/send', loadUser, asyncRoute(async (request, response) => {
+app.post('/api/chats/:id/send', loadUser, actionLimiter, asyncRoute(async (request, response) => {
   const chat = await getAccessibleChat(request.user, request.params.id);
   const text = cleanText(request.body?.text, 'Pesan', 4000);
+  if (request.body?.replyTo && !isValidUuid(request.body.replyTo)) {
+    throw httpError(400, 'ID pesan kutipan tidak valid.');
+  }
   if (!isWhatsAppConnected(chat.account_id)) throw httpError(503, 'Nomor WhatsApp belum terhubung.', 'WHATSAPP_DISCONNECTED');
   const quoted = await getQuotedMessage(chat.id, request.body?.replyTo);
   if (quoted) quoted.key.remoteJid = chat.wa_jid;
@@ -1387,12 +1636,15 @@ app.post('/api/chats/:id/send', loadUser, asyncRoute(async (request, response) =
     'UPDATE chats SET last_preview = $1, last_message_at = $2, updated_at = now() WHERE id = $3',
     [text.slice(0, 300), rows[0].created_at, chat.id],
   );
-  io.emit('sync', { type: 'message', chatId: chat.id, accountId: chat.account_id });
+  emitAccountSync(chat.account_id, { type: 'message', chatId: chat.id, accountId: chat.account_id });
   response.status(201).json({ message: { id: rows[0].id, providerMessageId: sent.id } });
 }));
-app.post('/api/chats/:id/media', express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: '5mb' }), loadUser, asyncRoute(async (request, response) => {
+app.post('/api/chats/:id/media', loadUser, actionLimiter, express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: '5mb' }), asyncRoute(async (request, response) => {
   const chat = await getAccessibleChat(request.user, request.params.id);
   if (!Buffer.isBuffer(request.body) || request.body.length === 0) throw httpError(400, 'File gambar kosong atau format tidak didukung.');
+  if (request.query.replyTo && !isValidUuid(request.query.replyTo)) {
+    throw httpError(400, 'ID pesan kutipan tidak valid.');
+  }
   if (!isWhatsAppConnected(chat.account_id)) throw httpError(503, 'Nomor WhatsApp belum terhubung.', 'WHATSAPP_DISCONNECTED');
   const mimeType = String(request.get('content-type') || '').split(';')[0].toLowerCase();
   const caption = cleanText(request.query.caption || '', 'Caption', 1000, { optional: true });
@@ -1404,18 +1656,19 @@ app.post('/api/chats/:id/media', express.raw({ type: ['image/jpeg', 'image/png',
     const { rows } = await pool.query(
       `INSERT INTO messages (chat_id, provider_message_id, from_me, text, ack, media_url, media_type, created_by, quoted_text, quoted_from)
        VALUES ($1, $2, true, $3, 'sent', $4, $5, $6, $7, $8) RETURNING id, created_at`,
-      [chat.id, sent.id, caption, fileId, mimeType, request.user.id, quoted?.text || null, quoted?.from || null],
+      [chat.id, sent.id, caption, fileId, 'image', request.user.id, quoted?.text || null, quoted?.from || null],
     );
     await pool.query('UPDATE chats SET last_preview = $1, last_message_at = $2, updated_at = now() WHERE id = $3', [caption || 'Gambar', rows[0].created_at, chat.id]);
-    io.emit('sync', { type: 'message', chatId: chat.id, accountId: chat.account_id });
+    emitAccountSync(chat.account_id, { type: 'message', chatId: chat.id, accountId: chat.account_id });
     response.status(201).json({ message: { id: rows[0].id } });
   } catch (error) {
     await removeWhatsAppMedia(fileId).catch(() => {});
     throw error;
   }
 }));
-app.post('/api/chats/start', loadUser, asyncRoute(async (request, response) => {
+app.post('/api/chats/start', loadUser, actionLimiter, asyncRoute(async (request, response) => {
   const accountId = cleanText(request.body?.accountId, 'Akun WhatsApp', 64);
+  if (!isValidUuid(accountId)) throw httpError(400, 'ID akun tidak valid.', 'INVALID_ID');
   await ensureAccountAccess(request.user, accountId);
   let digits = String(request.body?.phone || '').replace(/\D/g, '');
   if (digits.startsWith('0')) digits = `62${digits.slice(1)}`;
@@ -1426,7 +1679,7 @@ app.post('/api/chats/start', loadUser, asyncRoute(async (request, response) => {
   const { rows } = await pool.query(
     `INSERT INTO chats (account_id, name, wa_jid)
      VALUES ($1, $2, $3) ON CONFLICT (account_id, wa_jid) DO UPDATE SET archived_at = NULL, updated_at = now()
-     RETURNING id, account_id`,
+     RETURNING id, account_id, name`,
     [accountId, name, jid],
   );
   const chat = rows[0];
@@ -1441,31 +1694,41 @@ app.post('/api/chats/start', loadUser, asyncRoute(async (request, response) => {
     );
     await pool.query('UPDATE chats SET last_preview = $1, last_message_at = now(), updated_at = now() WHERE id = $2', [text.slice(0, 300), chat.id]);
   }
-  io.emit('sync', { type: 'chat', chatId: chat.id, accountId });
-  response.status(201).json({ chat: { id: chat.id } });
+  emitAccountSync(accountId, { type: 'chat', chatId: chat.id, accountId });
+  response.status(201).json({ chat: { id: chat.id, name: chat.name } });
 }));
-app.post('/api/accounts/:id/connect', loadUser, requireAdmin, asyncRoute(async (request, response) => {
-  const { rows } = await pool.query('SELECT id FROM accounts WHERE id = $1', [request.params.id]);
+app.post('/api/accounts/:id/connect', loadUser, requireAdmin, actionLimiter, asyncRoute(async (request, response) => {
+  const { rows } = await pool.query('SELECT id, label FROM accounts WHERE id = $1', [request.params.id]);
   if (!rows.length) throw httpError(404, 'Akun WhatsApp tidak ditemukan.');
-  await connectWhatsApp(pool, request.params.id, handleWhatsAppMessage, (accountId) => {
-    io.emit('sync', { type: 'account', accountId });
-  });
+  await connectWhatsApp(
+    pool,
+    request.params.id,
+    handleWhatsAppMessage,
+    (accountId) => {
+      emitAccountSync(accountId, { type: 'account', accountId });
+    },
+    handleWhatsAppMessageUpdate,
+  );
+  touchState();
+  await logActivity(request.user.id, 'connect', `Menghubungkan ${rows[0].label}`, request.params.id);
   response.status(202).json({ ok: true });
 }));
 app.post('/api/accounts/:id/logout', loadUser, requireAdmin, asyncRoute(async (request, response) => {
-  const { rows } = await pool.query('SELECT id FROM accounts WHERE id = $1', [request.params.id]);
+  const { rows } = await pool.query('SELECT id, label FROM accounts WHERE id = $1', [request.params.id]);
   if (!rows.length) throw httpError(404, 'Akun WhatsApp tidak ditemukan.');
   await logoutWhatsApp(pool, request.params.id);
+  emitAccountSync(request.params.id, { type: 'account', accountId: request.params.id });
+  await logActivity(request.user.id, 'logout', `Memutuskan sesi ${rows[0].label}`, request.params.id);
   response.json({ ok: true });
 }));
-app.post('/api/messages/:id/revoke', loadUser, asyncRoute(async (request, response) => {
+app.post('/api/messages/:id/revoke', loadUser, requireAdmin, asyncRoute(async (request, response) => {
   const { rows } = await pool.query(
     `SELECT m.id, m.chat_id, m.provider_message_id, c.account_id, c.wa_jid
      FROM messages m JOIN chats c ON c.id = m.chat_id
-     WHERE m.id = $1 AND m.from_me = true AND m.provider_message_id IS NOT NULL
-       AND m.created_at >= now() - interval '15 minutes'
-       AND ($2 = 'admin' OR EXISTS (SELECT 1 FROM user_accounts ua WHERE ua.user_id = $3 AND ua.account_id = c.account_id))`,
-    [request.params.id, request.user.role, request.user.id],
+     WHERE m.id = $1 AND m.from_me = true AND m.deleted = false AND m.revoked = false
+       AND m.provider_message_id IS NOT NULL
+       AND m.created_at >= now() - interval '15 minutes'`,
+    [request.params.id],
   );
   const message = rows[0];
   if (!message) throw httpError(404, 'Pesan tidak ditemukan atau tidak dapat ditarik.', 'NOT_FOUND');
@@ -1479,7 +1742,7 @@ app.post('/api/messages/:id/revoke', loadUser, asyncRoute(async (request, respon
     await removeWhatsAppMedia(revokedRows[0].media_url).catch(() => {});
     await pool.query('UPDATE messages SET media_url = NULL WHERE id = $1', [message.id]);
   }
-  io.emit('sync', { type: 'message', chatId: message.chat_id, accountId: message.account_id });
+  emitAccountSync(message.account_id, { type: 'message', chatId: message.chat_id, accountId: message.account_id, reason: 'revoked' });
   response.json({ ok: true });
 }));
 
@@ -1490,11 +1753,17 @@ app.get('/api/messages/:id/media', loadUser, asyncRoute(async (request, response
        AND ($2 = 'admin' OR EXISTS (SELECT 1 FROM user_accounts ua WHERE ua.user_id = $3 AND ua.account_id = c.account_id))`,
     [request.params.id, request.user.role, request.user.id],
   );
-  if (!rows[0]) throw httpError(404, 'Lampiran tidak ditemukan.', 'NOT_FOUND');
+  if (!rows[0] || rows[0].media_url.startsWith('http')) {
+    throw httpError(404, 'Lampiran tidak ditemukan.', 'NOT_FOUND');
+  }
   const media = await readWhatsAppMedia(rows[0].media_url);
-  response.set('Cache-Control', 'private, max-age=3600').type(media.mimeType).send(media.buffer);
+  response
+    .set('Cache-Control', 'private, max-age=3600')
+    .set('Content-Disposition', 'inline')
+    .type(media.mimeType)
+    .send(media.buffer);
 }));
-app.post('/api/settings/test', loadUser, requireAdmin, asyncRoute(async (request, response) => {
+app.post('/api/settings/test', loadUser, requireAdmin, actionLimiter, asyncRoute(async (request, response) => {
   if (!process.env.GEMINI_API_KEY) {
     return response.status(503).json({ error: 'GEMINI_API_KEY belum dikonfigurasi di secret server.' });
   }
@@ -1536,8 +1805,14 @@ if (production && existsSync(frontendDist)) {
 
 app.use((error, request, response, next) => {
   if (response.headersSent) return next(error);
+  if (error.type === 'entity.too.large') {
+    return response.status(413).json({ error: 'Ukuran payload melebihi batas.', code: 'PAYLOAD_TOO_LARGE' });
+  }
   if (error.code === '23505') {
-    return response.status(409).json({ error: 'Email atau username sudah digunakan.', code: 'DUPLICATE' });
+    const duplicateMessage = error.constraint?.includes('users')
+      ? 'Email atau username sudah digunakan.'
+      : 'Data duplikat sudah ada.';
+    return response.status(409).json({ error: duplicateMessage, code: 'DUPLICATE' });
   }
   if (error.code === '23503' || error.code === '22P02' || error.code === '23514') {
     return response.status(400).json({ error: 'Data yang dikirim tidak valid.', code: 'INVALID_DATA' });
@@ -1551,14 +1826,33 @@ app.use((error, request, response, next) => {
 });
 
 io.on('connection', (socket) => {
-  const userId = socket.data.user.id;
-  const sockets = onlineUsers.get(userId) || new Set();
-  sockets.add(socket.id);
-  onlineUsers.set(userId, sockets);
+  const user = socket.data.user;
+  const userId = user.id;
+  if (user.role === 'admin') {
+    socket.join('role:admin');
+  } else {
+    for (const accountId of user.accounts || []) {
+      socket.join(`account:${accountId}`);
+    }
+  }
+  const existing = onlineUsers.get(userId);
+  if (existing) {
+    existing.sockets.add(socket.id);
+  } else {
+    onlineUsers.set(userId, { sockets: new Set([socket.id]), since: Date.now() });
+  }
+  touchState();
   io.emit('presence', currentPresence());
   socket.on('disconnect', () => {
-    sockets.delete(socket.id);
-    if (sockets.size === 0) onlineUsers.delete(userId);
+    const entry = onlineUsers.get(userId);
+    if (entry) {
+      entry.sockets.delete(socket.id);
+      if (entry.sockets.size === 0) {
+        onlineUsers.delete(userId);
+        pool.query('UPDATE users SET last_seen_at = now() WHERE id = $1', [userId]).catch(() => {});
+      }
+    }
+    touchState();
     io.emit('presence', currentPresence());
   });
 });
@@ -1572,9 +1866,14 @@ async function startServer() {
   await pool.query(
     "UPDATE accounts SET status = 'disconnected', updated_at = now() WHERE status = 'connecting'",
   );
-  await restoreWhatsAppSessions(pool, handleWhatsAppMessage, (accountId) => {
-    io.emit('sync', { type: 'account', accountId });
-  });
+  await restoreWhatsAppSessions(
+    pool,
+    handleWhatsAppMessage,
+    (accountId) => {
+      emitAccountSync(accountId, { type: 'account', accountId });
+    },
+    handleWhatsAppMessageUpdate,
+  );
   httpServer.listen(port, () => {
     console.log(`LINKSENKA API listening on port ${port}`);
   });
@@ -1585,13 +1884,27 @@ startServer().catch((error) => {
   process.exitCode = 1;
 });
 
-for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.on(signal, () => {
-    httpServer.close(async () => {
-      await pool.end();
-      process.exit(0);
-    });
+let shuttingDown = false;
+function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.info(`Received ${signal}, shutting down gracefully...`);
+  const forceExit = setTimeout(() => process.exit(1), 10_000);
+  forceExit.unref();
+  disconnectAllWhatsApp();
+  io.close();
+  httpServer.close(async () => {
+    await pool.end().catch(() => {});
+    process.exit(0);
   });
 }
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => shutdown(signal));
+}
+
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled promise rejection:', reason instanceof Error ? reason.message : reason);
+});
 
 export { app, httpServer, pool };

@@ -77,7 +77,7 @@ export function formatPhone(phone) {
 
 export const TICKET_STATUS = {
   open: { label: 'Baru', tone: 'sky' },
-  pending: { label: 'Diproses', tone: 'amber' },
+  in_progress: { label: 'Diproses', tone: 'amber' },
   resolved: { label: 'Selesai', tone: 'emerald' },
 };
 
@@ -85,6 +85,7 @@ export const PRIORITY = {
   low: { label: 'Rendah', tone: 'emerald' },
   normal: { label: 'Sedang', tone: 'orange' },
   high: { label: 'Tinggi', tone: 'red' },
+  urgent: { label: 'Mendesak', tone: 'red' },
 };
 
 export const ACCOUNT_STATUS = {

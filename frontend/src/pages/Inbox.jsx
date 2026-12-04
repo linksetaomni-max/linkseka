@@ -8,7 +8,9 @@ import {
   CheckCheck,
   ChevronUp,
   CircleX,
+  Copy,
   Eraser,
+  MapPin,
   MessageSquare,
   MessageSquarePlus,
   MessagesSquare,
@@ -53,10 +55,28 @@ import {
 import { useChatSelection } from '../hooks/useChatSelection.js';
 
 function AckIcon({ ack }) {
-  if (ack >= 4) return <CheckCheck className="h-3 w-3 text-sky-600" />;
-  if (ack >= 3) return <CheckCheck className="h-3 w-3" />;
-  if (ack >= 2) return <Check className="h-3 w-3" />;
+  const rank =
+    ack === 'read' || ack >= 4
+      ? 4
+      : ack === 'delivered' || ack >= 3
+        ? 3
+        : ack === 'sent' || ack >= 2
+          ? 2
+          : 1;
+  if (rank >= 4) return <CheckCheck className="h-3 w-3 text-sky-600" />;
+  if (rank >= 3) return <CheckCheck className="h-3 w-3" />;
+  if (rank >= 2) return <Check className="h-3 w-3" />;
   return <Check className="h-3 w-3 opacity-50" />;
+}
+
+function isSafeMediaHref(url) {
+  if (typeof url !== 'string' || !url) return false;
+  if (url.startsWith('/api/')) return true;
+  try {
+    return new URL(url).protocol === 'https:';
+  } catch {
+    return false;
+  }
 }
 
 const EDIT_WINDOW_MS = 15 * 60 * 1000;
@@ -249,6 +269,58 @@ export default function Inbox({
   const threadRef = useRef(null);
   const chatQuery = search.trim().toLowerCase();
 
+  const copyText = useCallback(async (text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      pushToast({ type: 'success', title: 'Tersalin', text: 'Teks pesan berhasil disalin.' });
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      const copied = document.execCommand('copy');
+      document.body.removeChild(textarea);
+      pushToast(
+        copied
+          ? { type: 'success', title: 'Tersalin', text: 'Teks pesan berhasil disalin.' }
+          : { type: 'error', title: 'Gagal menyalin', text: 'Browser tidak mengizinkan akses clipboard.' },
+      );
+    }
+  }, [pushToast]);
+
+  const copyImage = useCallback(async (mediaUrl) => {
+    try {
+      if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+        throw new Error('Image clipboard is not supported');
+      }
+      const response = await fetch(mediaUrl, { credentials: 'include' });
+      if (!response.ok) throw new Error('Image could not be downloaded');
+      const sourceBlob = await response.blob();
+      const bitmap = await createImageBitmap(sourceBlob);
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const context = canvas.getContext('2d');
+      context.drawImage(bitmap, 0, 0);
+      bitmap.close();
+      const pngBlob = await new Promise((resolve, reject) => {
+        canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('Image conversion failed'))), 'image/png');
+      });
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+      pushToast({ type: 'success', title: 'Gambar tersalin', text: 'Gambar siap ditempel ke aplikasi lain.' });
+    } catch (error) {
+      pushToast({
+        type: 'error',
+        title: 'Gagal menyalin gambar',
+        text: error?.message === 'Image clipboard is not supported'
+          ? 'Browser ini belum mendukung penyalinan gambar. Gunakan Chrome atau Edge versi terbaru.'
+          : 'Gambar tidak dapat disalin. Coba buka gambar terlebih dahulu.',
+      });
+    }
+  }, [pushToast]);
+
   useEffect(() => {
     threadRef.current = thread;
   }, [thread]);
@@ -257,6 +329,10 @@ export default function Inbox({
     () => Object.fromEntries(state.accounts.map((account) => [account.id, account])),
     [state.accounts],
   );
+  const selectedAccountId = state.accounts.some((item) => item.id === inboxAccountId)
+    ? inboxAccountId
+    : state.accounts[0]?.id || '';
+  const selectedAccount = accountById[selectedAccountId] || null;
 
   const allChats = useMemo(() => {
     const chatsById = new Map();
@@ -284,14 +360,14 @@ export default function Inbox({
   const filteredChats = useMemo(() => {
     const query = search.trim().toLowerCase();
     return allChats.filter((item) => {
-      if (inboxAccountId !== 'all' && item.accountId !== inboxAccountId) return false;
+      if (item.accountId !== selectedAccountId) return false;
       if (!query) return true;
       return (
         item.name.toLowerCase().includes(query) ||
         (item.lastPreview || '').toLowerCase().includes(query)
       );
     });
-  }, [allChats, inboxAccountId, search]);
+  }, [allChats, selectedAccountId, search]);
 
   const unreadByAccount = useMemo(
     () =>
@@ -307,6 +383,7 @@ export default function Inbox({
       ),
     [state.accounts, state.chats, state.stats.unreadByAccount],
   );
+  const selectedUnread = unreadByAccount[selectedAccountId] || 0;
 
   const loadMoreChats = async (accountId) => {
     const key = `${accountId}\u0000${chatQuery}`;
@@ -344,8 +421,8 @@ export default function Inbox({
           account: item,
           chats: filteredChats.filter((chat) => chat.accountId === item.id),
         }))
-        .filter((group) => inboxAccountId === 'all' || group.account.id === inboxAccountId),
-    [state.accounts, filteredChats, inboxAccountId],
+        .filter((group) => group.account.id === selectedAccountId),
+    [state.accounts, filteredChats, selectedAccountId],
   );
 
   const {
@@ -356,6 +433,14 @@ export default function Inbox({
     toggleChatSelection,
     toggleSelectVisible,
   } = useChatSelection({ filteredChats, bulkAction, pushToast });
+
+  const selectAccount = (accountId) => {
+    if (accountId === selectedAccountId) return;
+    setInboxAccountId(accountId);
+    setSelectedChatIds(new Set());
+    setBulkDeleteOpen(false);
+    if (activeChatId) onSelectChat(null);
+  };
 
   useEffect(() => {
     setLoadingThread(!!activeChatId);
@@ -890,21 +975,64 @@ export default function Inbox({
     <div className="flex h-full overflow-hidden rounded-3xl border border-slate-200 bg-white backdrop-blur-xl">
       <div
         className={cn(
-          'w-full shrink-0 flex-col border-r border-slate-200 lg:flex',
-          inboxAccountId === 'all'
-            ? 'lg:w-[52vw] xl:w-[680px] 2xl:w-[760px]'
-            : 'lg:w-[336px]',
-          activeChatId ? 'hidden' : 'flex',
+          'w-full shrink-0 flex-row border-r border-slate-200 lg:flex',
+          'lg:w-[400px] xl:w-[420px]',
+          activeChatId ? 'hidden lg:flex' : 'flex',
         )}
       >
+        <aside className="flex w-[76px] shrink-0 flex-col border-r border-slate-200 bg-slate-50/80">
+          <div className="border-b border-slate-200 px-2 pb-3 pt-4 text-center">
+            <MessagesSquare className="mx-auto h-4 w-4 text-slate-500" />
+            <p className="mt-1 text-[8px] font-bold uppercase tracking-[0.12em] text-slate-500">Akun</p>
+          </div>
+          <nav aria-label="Pilih akun WhatsApp" className="scroll-slim flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto p-1.5">
+            {state.accounts.map((item) => {
+              const tone = accountTone(item.id, state.accounts);
+              const shortLabel = item.label.replace(/^Nomor WhatsApp\s*/i, 'Akun ');
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={selectedAccountId === item.id}
+                  onClick={() => selectAccount(item.id)}
+                  title={item.label}
+                  className={cn(
+                    'flex min-h-[62px] w-full flex-col items-center justify-center gap-1 rounded-xl border px-1 py-1.5 transition',
+                    selectedAccountId === item.id
+                      ? tone.chip
+                      : 'border-transparent bg-transparent text-slate-500 hover:border-slate-200 hover:bg-white hover:text-slate-800',
+                  )}
+                >
+                  <span className="relative grid h-6 w-6 place-items-center">
+                    <MessageSquare className={cn('h-4 w-4', selectedAccountId === item.id && tone.accent)} />
+                    <StatusDot
+                      status={item.status}
+                      className="absolute -right-1 -top-1 h-2.5 w-2.5 ring-2 ring-slate-50"
+                    />
+                  </span>
+                  <span className="max-w-full truncate text-[9px] font-semibold">{shortLabel}</span>
+                  {unreadByAccount[item.id] > 0 && (
+                    <span className="grid min-w-[16px] place-items-center rounded-full bg-red-600 px-1 text-[9px] font-bold leading-4 text-white">
+                      {unreadByAccount[item.id] > 99 ? '99+' : unreadByAccount[item.id]}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+            {!state.accounts.length && (
+              <p className="px-1 text-center text-[9px] text-slate-400">Belum ada akun</p>
+            )}
+          </nav>
+        </aside>
+
+        <div className="flex min-w-0 flex-1 flex-col">
         <div className="border-b border-slate-200 px-4 pb-3 pt-4">
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-sm font-semibold text-slate-900">Kotak masuk</h2>
               <p className="mt-0.5 text-[11px] text-slate-500">
-                {state.stats.unread > 0
-                  ? `${state.stats.unread} pesan belum dibaca`
-                  : 'Semua pesan sudah dibaca'}
+                {selectedAccount?.label || 'Pilih akun'}
+                {selectedUnread > 0 ? ` · ${selectedUnread} belum dibaca` : ''}
               </p>
             </div>
             <div className="flex items-center gap-1.5">
@@ -942,51 +1070,6 @@ export default function Inbox({
               placeholder="Cari nama atau pesan…"
               className="h-9 w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 text-xs text-slate-700 outline-none placeholder:text-slate-400 focus:border-indigo-300"
             />
-          </div>
-
-          <div className="no-scrollbar mt-2.5 flex gap-1.5 overflow-x-auto pb-0.5">
-            <button
-              type="button"
-              onClick={() => setInboxAccountId('all')}
-              className={cn(
-                'shrink-0 rounded-full border px-2.5 py-1 text-[10px] font-medium transition',
-                inboxAccountId === 'all'
-                  ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
-                  : 'border-slate-200 bg-slate-50 text-slate-500 hover:text-slate-700',
-              )}
-            >
-              Semua akun
-              {state.stats.unread > 0 && (
-                <span className="grid min-w-[16px] place-items-center rounded-full bg-red-600 px-1 text-[9px] font-bold leading-4 text-white">
-                  {state.stats.unread > 99 ? '99+' : state.stats.unread}
-                </span>
-              )}
-            </button>
-            {state.accounts.map((item) => {
-              const tone = accountTone(item.id, state.accounts);
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setInboxAccountId(item.id)}
-                  title={item.label}
-                  className={cn(
-                    'flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-semibold transition',
-                    inboxAccountId === item.id
-                      ? tone.chip
-                      : 'border-slate-200 bg-slate-50 text-slate-500 hover:text-slate-700',
-                  )}
-                >
-                  <StatusDot status={item.status} className="h-1.5 w-1.5" />
-                  <span className="max-w-[74px] truncate">{item.label}</span>
-                  {unreadByAccount[item.id] > 0 && (
-                    <span className="grid min-w-[16px] place-items-center rounded-full bg-red-600 px-1 text-[9px] font-bold leading-4 text-white">
-                      {unreadByAccount[item.id] > 99 ? '99+' : unreadByAccount[item.id]}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
           </div>
 
           {selectedCount > 0 && (
@@ -1046,16 +1129,16 @@ export default function Inbox({
           )}
         </div>
 
-        <div
-          className={cn(
-            'scroll-slim min-h-0 flex-1',
-            inboxAccountId === 'all'
-              ? 'flex snap-x gap-2 overflow-x-auto overflow-y-hidden p-2'
-              : 'overflow-y-auto p-2',
+        <div className="min-h-0 flex-1 p-2">
+          {!selectedAccountId && (
+            <EmptyState
+              icon={MessageSquare}
+              title="Belum ada akun"
+              description="Tambahkan akun WhatsApp untuk mulai menerima percakapan."
+              className="px-3 py-10"
+            />
           )}
-        >
           {chatGroups.map(({ account: groupAccount, chats }) => {
-            const groupUnread = chats.reduce((total, item) => total + (item.unread || 0), 0);
             const pageKey = `${groupAccount.id}\u0000${chatQuery}`;
             const accountPage = chatPages[pageKey];
             const hasMoreChats = accountPage
@@ -1065,45 +1148,10 @@ export default function Inbox({
             return (
               <section
                 key={groupAccount.id}
-                className={cn(
-                  'min-w-0 snap-start',
-                  inboxAccountId === 'all'
-                    ? cn(
-                        'flex min-w-[248px] grow basis-0 flex-col overflow-hidden rounded-2xl border shadow-[0_8px_30px_-24px_rgba(15,23,42,0.45)] sm:min-w-[224px]',
-                        tone.column,
-                      )
-                    : 'w-full',
-                )}
+                className="h-full min-h-0"
               >
-                {inboxAccountId === 'all' && (
-                  <header
-                    className={cn(
-                      'relative flex shrink-0 items-center gap-2 border-b border-slate-200/80 bg-gradient-to-r px-3 py-3 backdrop-blur',
-                      tone.header,
-                    )}
-                  >
-                    <span className={cn('absolute inset-x-0 top-0 h-0.5', tone.accentBg)} />
-                    <StatusDot status={groupAccount.status} className="h-2 w-2" />
-                    <div className="min-w-0 flex-1">
-                      <p className={cn('truncate text-[11px] font-extrabold tracking-wide', tone.accent)}>
-                        {groupAccount.label}
-                      </p>
-                      <p className="mt-0.5 text-[9px] text-slate-500">
-                        {chats.length} chat{groupUnread > 0 ? ` · ${groupUnread} belum dibaca` : ''}
-                      </p>
-                    </div>
-                    {groupUnread > 0 && (
-                      <span className="grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-red-600 px-1.5 text-[9px] font-bold text-white">
-                        {groupUnread > 99 ? '99+' : groupUnread}
-                      </span>
-                    )}
-                  </header>
-                )}
                 <div
-                  className={cn(
-                    'scroll-slim min-h-0 flex-1',
-                    inboxAccountId === 'all' ? 'overflow-y-auto p-1.5' : 'overflow-y-auto',
-                  )}
+                  className="scroll-slim h-full overflow-y-auto"
                 >
                   {chats.length ? (
                     chats.map((item) => (
@@ -1163,11 +1211,9 @@ export default function Inbox({
                             </div>
                           </button>
                           <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                                {inboxAccountId !== 'all' && (
-                                  <span className={cn('max-w-[92px] truncate text-[9px] font-bold uppercase tracking-[0.08em]', tone.accent)}>
-                                    {groupAccount.label}
-                                  </span>
-                                )}
+                                <span className={cn('max-w-[92px] truncate text-[9px] font-bold uppercase tracking-[0.08em]', tone.accent)}>
+                                  {groupAccount.label}
+                                </span>
                                 {item.effectiveMode === 'bot' ? (
                                   <span className={cn('flex items-center gap-0.5 text-[9px] font-semibold', tone.accent)}>
                                     <Sparkles className="h-2.5 w-2.5" /> AI
@@ -1240,6 +1286,7 @@ export default function Inbox({
               </section>
             );
           })}
+        </div>
         </div>
       </div>
 
@@ -1499,7 +1546,9 @@ export default function Inbox({
                                   </div>
                                 )}
                                 {message.mediaUrl &&
-                                  (message.mediaType === 'image' || message.mediaType === 'sticker') && (
+                                  (message.mediaType === 'image' ||
+                                    message.mediaType?.startsWith('image/') ||
+                                    message.mediaType === 'sticker') && (
                                     <button
                                       type="button"
                                       onClick={() => setLightbox(message.mediaUrl)}
@@ -1517,7 +1566,30 @@ export default function Inbox({
                                       />
                                     </button>
                                   )}
-                                {(message.hasUserText || !message.mediaUrl) && (
+                                {(message.mediaType === 'image' ||
+                                  message.mediaType?.startsWith('image/') ||
+                                  message.mediaType === 'sticker') && !message.mediaUrl && (
+                                  <p className="mb-1.5 text-[11px] text-slate-500">Lampiran gambar tidak tersedia</p>
+                                )}
+                                {message.mediaType === 'location' && (
+                                  isSafeMediaHref(message.mediaUrl) ? (
+                                    <a
+                                      href={message.mediaUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="mb-1.5 inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100"
+                                    >
+                                      <MapPin className="h-3.5 w-3.5" />
+                                      {message.text || 'Buka lokasi di peta'}
+                                    </a>
+                                  ) : (
+                                    <p className="mb-1.5 inline-flex items-center gap-1.5 text-[11px] text-slate-600">
+                                      <MapPin className="h-3.5 w-3.5" />
+                                      {message.text || 'Lokasi dibagikan'}
+                                    </p>
+                                  )
+                                )}
+                                {message.text && message.mediaType !== 'location' && (
                                   <p className="whitespace-pre-wrap break-words">{message.text}</p>
                                 )}
                               </>
@@ -1534,12 +1606,30 @@ export default function Inbox({
                                   {message.editedAt ? ' · diedit' : ''}
                                 </span>
                                 {message.fromMe && <AckIcon ack={message.ack} />}
+                                {(message.text || message.mediaUrl) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      message.mediaUrl &&
+                                      (message.mediaType === 'image' ||
+                                        message.mediaType?.startsWith('image/') ||
+                                        message.mediaType === 'sticker')
+                                        ? copyImage(message.mediaUrl)
+                                        : copyText(message.text)
+                                    }
+                                    className="ml-0.5 rounded p-0.5 text-current opacity-50 transition hover:bg-slate-100 hover:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+                                    aria-label="Salin pesan"
+                                    title="Salin pesan"
+                                  >
+                                    <Copy className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={(event) => {
                                     const rect = event.currentTarget.getBoundingClientRect();
                                     const width = 208;
-                                    const height = 154;
+                                    const height = 196;
                                     const left = Math.min(
                                       Math.max(8, message.fromMe ? rect.right - width : rect.left),
                                       window.innerWidth - width - 8,
@@ -1636,7 +1726,7 @@ export default function Inbox({
                   type="button"
                   onClick={() => fileRef.current?.click()}
                   disabled={!connected || sending}
-                  title="Kirim gambar (JPEG, PNG, WebP, GIF)"
+                  title="Kirim gambar (JPEG, PNG, WebP)"
                   className="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
                   aria-label="Lampirkan gambar"
                 >
@@ -1696,6 +1786,27 @@ export default function Inbox({
               style={{ left: menu.left, top: menu.top }}
               onClick={(event) => event.stopPropagation()}
             >
+              <button
+                type="button"
+                disabled={menu.message.deleted}
+                onClick={() => {
+                  if (
+                    menu.message.mediaUrl &&
+                    (menu.message.mediaType === 'image' ||
+                      menu.message.mediaType?.startsWith('image/') ||
+                      menu.message.mediaType === 'sticker')
+                  ) {
+                    copyImage(menu.message.mediaUrl);
+                  } else {
+                    copyText(menu.message.text || menu.message.quotedText || '');
+                  }
+                  setMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[11px] text-slate-600 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:text-slate-400 disabled:hover:bg-transparent"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Salin pesan
+              </button>
               <button
                 type="button"
                 disabled={menu.message.deleted}
@@ -2085,6 +2196,14 @@ export default function Inbox({
               aria-label="Tutup gambar"
             >
               <X className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => copyImage(lightbox)}
+              className="absolute bottom-5 right-5 inline-flex items-center gap-2 rounded-full border border-white/20 bg-slate-950/70 px-3 py-2 text-[11px] font-semibold text-white shadow-xl backdrop-blur transition hover:bg-slate-950"
+            >
+              <Copy className="h-4 w-4" />
+              Salin gambar
             </button>
             <img
               src={lightbox}

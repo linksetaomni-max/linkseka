@@ -581,7 +581,7 @@ export default function Settings({ state, refresh, pushToast }) {
       </div>
 
       <p className="pb-1 text-center text-[10px] text-slate-500">
-        LINKSENKA 0.1 OMNICHAT · Omnichannel workspace · Data tersimpan di perangkat ini
+        LINKSENKA 0.3 OMNICHAT · Omnichannel workspace · Data tersimpan di perangkat ini
       </p>
 
       <Modal

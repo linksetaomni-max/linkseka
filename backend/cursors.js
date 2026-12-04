@@ -1,4 +1,4 @@
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+import { UUID_PATTERN } from './security.js';
 
 export function encodeCursor(row) {
   return Buffer.from(`${new Date(row.sort_time).toISOString()}|${row.id}`).toString('base64url');

@@ -62,6 +62,9 @@
     radial-gradient(circle at 88% 12%, rgba(244, 114, 182, 0.14), transparent 45%),
     radial-gradient(circle at 12% 85%, rgba(251, 207, 232, 0.25), transparent 45%);
   --bg-pattern-size: 100% 100%;
+  --bg-logo-opacity: 0.065;
+  --bg-logo-filter: hue-rotate(-30deg) saturate(0.7);
+  --bg-logo-blend: normal;
   --bg-sidebar: #3b1c2e;
   --border-sidebar: #572b45;
   --text-sidebar: #f5d0e1;
@@ -131,6 +134,9 @@
     linear-gradient(rgba(0, 240, 255, 0.03) 1px, transparent 1px),
     linear-gradient(90deg, rgba(0, 240, 255, 0.03) 1px, transparent 1px);
   --bg-pattern-size: 100% 100%, 100% 100%, 28px 28px, 28px 28px;
+  --bg-logo-opacity: 0.09;
+  --bg-logo-filter: saturate(1.15);
+  --bg-logo-blend: screen;
   --bg-sidebar: #03050d;
   --border-sidebar: rgba(0, 240, 255, 0.22);
   --text-sidebar: #7dd3fc;
@@ -190,6 +196,9 @@
   --font-mono-theme: "IBM Plex Mono", monospace;
   --bg-app: #f5f2eb;
   --bg-pattern: radial-gradient(circle at 90% 15%, rgba(132, 169, 140, 0.15), transparent 45%);
+  --bg-logo-opacity: 0.055;
+  --bg-logo-filter: hue-rotate(75deg) saturate(0.55);
+  --bg-logo-blend: multiply;
   --bg-sidebar: #26362e;
   --border-sidebar: #34493f;
   --text-sidebar: #c8d6ce;
@@ -249,6 +258,9 @@
   --font-mono-theme: "JetBrains Mono", monospace;
   --bg-app: #f4f7fb;
   --bg-pattern: radial-gradient(circle at 100% 0%, rgba(99, 102, 241, 0.06), transparent 40%);
+  --bg-logo-opacity: 0.055;
+  --bg-logo-filter: hue-rotate(15deg) saturate(0.65);
+  --bg-logo-blend: multiply;
   --bg-sidebar: #0d1025;
   --border-sidebar: #1e2447;
   --text-sidebar: #9ca3af;
@@ -373,6 +385,21 @@ label {
   text-transform: var(--label-transform);
 }
 
+.auth-portal {
+  font-family: "Plus Jakarta Sans", sans-serif;
+}
+
+.auth-portal label > span:first-child {
+  color: #b6c8df;
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.auth-portal label > span + span {
+  color: #8494aa;
+}
+
 body::before {
   content: "";
   position: fixed;
@@ -381,6 +408,36 @@ body::before {
   pointer-events: none;
   background: var(--bg-pattern);
   background-size: var(--bg-pattern-size);
+}
+
+#root::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image: url("/linksenka-logo.jpg");
+  background-position: center 52%;
+  background-repeat: no-repeat;
+  background-size: clamp(420px, 58vw, 820px) auto;
+  filter: var(--bg-logo-filter);
+  mix-blend-mode: var(--bg-logo-blend);
+  opacity: var(--bg-logo-opacity);
+}
+
+@media (max-width: 640px) {
+  #root::after {
+    background-position: center 48%;
+    background-size: 92vw auto;
+    opacity: calc(var(--bg-logo-opacity) * 1.15);
+  }
+}
+
+@media (min-width: 641px) and (max-height: 620px) {
+  #root::after {
+    background-position: center 50%;
+    background-size: clamp(360px, 48vw, 620px) auto;
+  }
 }
 
 #root {

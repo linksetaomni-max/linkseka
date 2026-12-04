@@ -30,13 +30,14 @@ import { PRIORITY, TICKET_STATUS, timeAgo } from '../lib/format.js';
 const STATUS_TABS = [
   { id: 'all', label: 'Aktif' },
   { id: 'open', label: 'Baru' },
-  { id: 'pending', label: 'Diproses' },
+  { id: 'in_progress', label: 'Diproses' },
 ];
 
 const PRIORITY_ROW_STYLES = {
   low: 'border-emerald-500 bg-emerald-50 hover:bg-emerald-100',
   normal: 'border-orange-500 bg-orange-50 hover:bg-orange-100',
   high: 'border-red-500 bg-red-50 hover:bg-red-100',
+  urgent: 'border-red-600 bg-red-100 hover:bg-red-200',
 };
 
 export default function Tickets({
@@ -62,8 +63,15 @@ export default function Tickets({
     [state.accounts],
   );
 
+  const isAdmin = state.me?.role === 'admin';
   const tickets = state.tickets.filter((ticket) => ticket.status !== 'resolved');
   const selectedTicket = tickets.find((ticket) => ticket.id === selectedId) || null;
+  const assignableAgents = useMemo(() => {
+    if (!selectedTicket?.accountId) return [];
+    return (state.agents || []).filter((agent) =>
+      (agent.accounts || []).includes(selectedTicket.accountId),
+    );
+  }, [state.agents, selectedTicket?.accountId]);
 
   useEffect(() => {
     if (!focusTicketId) return;
@@ -89,7 +97,7 @@ export default function Tickets({
         acc[ticket.status] = (acc[ticket.status] || 0) + 1;
         return acc;
       },
-      { all: 0, open: 0, pending: 0 },
+      { all: 0, open: 0, in_progress: 0 },
     );
   }, [tickets]);
 
@@ -102,8 +110,8 @@ export default function Tickets({
       return (
         ticket.subject.toLowerCase().includes(query) ||
         ticket.code.toLowerCase().includes(query) ||
-        ticket.contactName.toLowerCase().includes(query) ||
-        (ticket.assignee || '').toLowerCase().includes(query)
+        (ticket.contactName || '').toLowerCase().includes(query) ||
+        (ticket.assigneeName || '').toLowerCase().includes(query)
       );
     });
   }, [tickets, statusFilter, priorityFilter, search]);
@@ -117,13 +125,16 @@ export default function Tickets({
     setSaving(true);
     try {
       const completing = form.status === 'resolved';
-      await api.updateTicket(selectedTicket.id, {
+      const payload = {
         subject: form.subject.trim(),
         description: form.description.trim(),
         status: form.status,
         priority: form.priority,
-        assignee: form.assignee.trim(),
-      });
+      };
+      if (isAdmin) {
+        payload.assignee = form.assignee || null;
+      }
+      await api.updateTicket(selectedTicket.id, payload);
       setSelectedId(null);
       await refresh();
       pushToast({
@@ -249,6 +260,7 @@ export default function Tickets({
               className="h-9 w-auto min-w-[128px] py-0 text-xs"
             >
               <option value="all">Semua prioritas</option>
+              <option value="urgent">Mendesak</option>
               <option value="high">Tinggi</option>
               <option value="normal">Normal</option>
               <option value="low">Rendah</option>
@@ -259,7 +271,7 @@ export default function Tickets({
         {filtered.length ? (
           <div className="divide-y divide-slate-200">
             {filtered.map((ticket) => {
-              const status = TICKET_STATUS[ticket.status];
+              const status = TICKET_STATUS[ticket.status] || TICKET_STATUS.open;
               const priority = PRIORITY[ticket.priority] || PRIORITY.normal;
               const account = accountById[ticket.accountId];
               return (
@@ -276,7 +288,7 @@ export default function Tickets({
                     <p className="font-mono text-[10px] text-slate-500">{ticket.code}</p>
                   </div>
                   <div className="flex min-w-0 flex-1 items-center gap-3">
-                    <Avatar name={ticket.contactName} size="sm" />
+                    <Avatar name={ticket.contactName || 'Kontak'} size="sm" />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <p className="truncate text-[13px] font-semibold text-slate-800">
@@ -285,7 +297,7 @@ export default function Tickets({
                         <ArrowUpRight className="h-3 w-3 shrink-0 text-slate-400 opacity-0 transition group-hover:opacity-100" />
                       </div>
                       <p className="mt-0.5 truncate text-[10.5px] text-slate-500">
-                        {ticket.code} · {ticket.contactName} · {account?.label || 'WhatsApp'}
+                        {ticket.code} · {ticket.contactName || 'Kontak'} · {account?.label || 'WhatsApp'}
                       </p>
                     </div>
                   </div>
@@ -295,7 +307,7 @@ export default function Tickets({
                       {status.label}
                     </Badge>
                     <Badge tone="slate" className="hidden xl:inline-flex">
-                      {ticket.assignee || 'Belum ditugaskan'}
+                      {ticket.assigneeName || 'Belum ditugaskan'}
                     </Badge>
                     <span className="text-[10px] text-slate-500 sm:w-[62px] sm:text-right">
                       {timeAgo(ticket.updatedAt)}
@@ -381,7 +393,7 @@ export default function Tickets({
                         form.status === value
                           ? value === 'resolved'
                             ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                            : value === 'pending'
+                            : value === 'in_progress'
                               ? 'border-amber-200 bg-amber-100 text-amber-700'
                               : 'border-sky-200 bg-sky-50 text-sky-700'
                           : 'border-slate-200 bg-slate-50 text-slate-500 hover:border-slate-300',
@@ -418,14 +430,27 @@ export default function Tickets({
                   </Select>
                 </Field>
                 <Field label="Ditugaskan ke">
-                  <Input
-                    value={form.assignee}
-                    maxLength={60}
-                    placeholder="Nama agen"
-                    onChange={(event) =>
-                      setForm((prev) => ({ ...prev, assignee: event.target.value }))
-                    }
-                  />
+                  {isAdmin ? (
+                    <Select
+                      value={form.assignee}
+                      onChange={(event) =>
+                        setForm((prev) => ({ ...prev, assignee: event.target.value }))
+                      }
+                    >
+                      <option value="">Belum ditugaskan</option>
+                      {assignableAgents.map((agent) => (
+                        <option key={agent.id} value={agent.id}>
+                          {agent.name} (@{agent.username})
+                        </option>
+                      ))}
+                    </Select>
+                  ) : (
+                    <Input
+                      value={selectedTicket.assigneeName || 'Belum ditugaskan'}
+                      readOnly
+                      disabled
+                    />
+                  )}
                 </Field>
               </div>
 
@@ -453,15 +478,17 @@ export default function Tickets({
                 Buka chat
               </Button>
               <div className="flex-1" />
-              <Button
-                variant="danger"
-                size="icon"
-                onClick={() => setConfirmDelete(true)}
-                aria-label="Hapus tiket"
-                title="Hapus tiket"
-              >
-                <Trash2 className="h-4 w-4" />
-              </Button>
+              {isAdmin && (
+                <Button
+                  variant="danger"
+                  size="icon"
+                  onClick={() => setConfirmDelete(true)}
+                  aria-label="Hapus tiket"
+                  title="Hapus tiket"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </Button>
+              )}
               <Button onClick={save} loading={saving}>
                 Simpan perubahan
               </Button>

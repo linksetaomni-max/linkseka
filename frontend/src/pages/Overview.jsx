@@ -47,6 +47,7 @@ const PRIORITY_CARD_STYLES = {
   low: 'border-emerald-300 bg-emerald-50 hover:bg-emerald-100',
   normal: 'border-orange-300 bg-orange-50 hover:bg-orange-100',
   high: 'border-red-300 bg-red-50 hover:bg-red-100',
+  urgent: 'border-red-400 bg-red-100 hover:bg-red-200',
 };
 
 function StatCard({ icon: Icon, label, value, hint, tone }) {
@@ -420,7 +421,7 @@ export default function Overview({
           {activeTickets.length ? (
             <div className="mt-3 space-y-2">
               {activeTickets.slice(0, 4).map((ticket) => {
-                const status = TICKET_STATUS[ticket.status];
+                const status = TICKET_STATUS[ticket.status] || TICKET_STATUS.open;
                 const priority = PRIORITY[ticket.priority] || PRIORITY.normal;
                 return (
                   <button

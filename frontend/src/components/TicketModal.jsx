@@ -15,7 +15,7 @@ import {
 import { PRIORITY } from '../lib/format.js';
 import { api } from '../lib/api.js';
 
-const PRIORITY_ORDER = ['low', 'normal', 'high'];
+const PRIORITY_ORDER = ['low', 'normal', 'high', 'urgent'];
 
 export default function TicketModal({
   open,
@@ -147,7 +147,7 @@ export default function TicketModal({
           </Field>
 
           <Field label="Prioritas">
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               {PRIORITY_ORDER.map((value) => (
                 <button
                   key={value}
@@ -156,7 +156,7 @@ export default function TicketModal({
                   className={cn(
                     'rounded-xl border px-3 py-2 text-xs font-medium transition',
                     priority === value
-                      ? value === 'high'
+                      ? value === 'high' || value === 'urgent'
                         ? 'border-red-200 bg-red-50 text-red-700'
                         : value === 'normal'
                           ? 'border-orange-200 bg-orange-50 text-orange-700'

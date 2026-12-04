@@ -38,8 +38,10 @@ export default function NewChatModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  const digits = phone.replace(/\D/g, '');
-  const canSubmit = !!accountId && connected && digits.length >= 7 && !sending;
+  let digits = phone.replace(/\D/g, '');
+  if (digits.startsWith('0')) digits = `62${digits.slice(1)}`;
+  else if (digits.startsWith('8')) digits = `62${digits}`;
+  const canSubmit = !!accountId && connected && digits.length >= 8 && digits.length <= 15 && !sending;
 
   const submit = async () => {
     if (!canSubmit) return;
@@ -54,7 +56,7 @@ export default function NewChatModal({
       pushToast({
         type: 'success',
         title: text.trim() ? 'Pesan terkirim' : 'Chat dibuka',
-        text: result.chat.name,
+        text: result.chat.name || digits,
       });
       onCreated?.(result.chat.id);
       onClose?.();

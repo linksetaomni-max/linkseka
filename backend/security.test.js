@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  detectImageMimeType,
+  escapeLikePattern,
   isValidSetupToken,
+  isValidUuid,
   PASSWORD_MIN_LENGTH,
   publicUser,
   sameOriginRequest,
   validatePassword,
+  validateWhatsAppJid,
 } from './security.js';
 import { decodeCursor, encodeCursor } from './cursors.js';
 
@@ -71,4 +75,51 @@ test('chat cursors round-trip timestamp and ID and reject malformed values', () 
   });
   assert.deepEqual(decodeCursor(undefined), { time: null, id: null });
   assert.throws(() => decodeCursor('not-a-cursor'), /Cursor chat tidak valid/);
+});
+
+test('UUID, JID, and LIKE wildcard helpers validate and sanitize inputs', () => {
+  assert.equal(isValidUuid('2a5a9e85-5631-4ce0-89a8-808ee8f5c27b'), true);
+  assert.equal(isValidUuid('../etc/passwd'), false);
+  assert.equal(isValidUuid(null), false);
+
+  assert.equal(validateWhatsAppJid('6281234567890@s.whatsapp.net'), true);
+  assert.equal(validateWhatsAppJid('120363000000000000@g.us'), true);
+  assert.equal(validateWhatsAppJid('bad jid@s.whatsapp.net'), false);
+  assert.equal(validateWhatsAppJid('6281234567890@evil.net'), false);
+
+  assert.equal(escapeLikePattern('100%_test\\ok'), '100\\%\\_test\\\\ok');
+});
+
+test('sameOriginRequest enforces host hygiene, cross-site fetch metadata, and allowlists', () => {
+  const mkReq = (headers, protocol = 'https') => ({
+    protocol,
+    get: (name) => headers[name.toLowerCase()],
+  });
+  assert.equal(
+    sameOriginRequest(mkReq({ origin: 'https://app.example.test', host: 'app.example.test', 'sec-fetch-site': 'cross-site' })),
+    false,
+  );
+  assert.equal(
+    sameOriginRequest(mkReq({ origin: 'javascript:alert(1)', host: 'app.example.test' })),
+    false,
+  );
+  assert.equal(
+    sameOriginRequest(mkReq({ origin: 'https://app.example.test', host: 'evil.test/foo' })),
+    false,
+  );
+  assert.equal(
+    sameOriginRequest(
+      mkReq({ origin: 'https://desktop.example.test', host: 'api.example.test' }),
+      ['https://desktop.example.test'],
+    ),
+    true,
+  );
+});
+
+test('detectImageMimeType validates JPEG, PNG, and WebP magic bytes', () => {
+  assert.equal(detectImageMimeType(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0])), 'image/jpeg');
+  assert.equal(detectImageMimeType(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])), 'image/png');
+  assert.equal(detectImageMimeType(Buffer.from('RIFF1234WEBP')), 'image/webp');
+  assert.equal(detectImageMimeType(Buffer.from('<html><script>alert(1)</script></html>')), null);
+  assert.equal(detectImageMimeType(Buffer.from([1, 2, 3])), null);
 });

@@ -512,7 +512,7 @@ export default function Users({ me, online: liveOnline, pushToast, onChanged }) 
               required
             />
           </Field>
-          <Field label="Email" htmlFor="new-email" hint="Opsional, dapat digunakan untuk masuk.">
+          <Field label="Email" htmlFor="new-email" hint="Wajib diisi, dapat digunakan untuk masuk.">
             <Input
               id="new-email"
               type="email"
@@ -524,6 +524,7 @@ export default function Users({ me, online: liveOnline, pushToast, onChanged }) 
               autoCapitalize="none"
               spellCheck={false}
               autoComplete="off"
+              required
             />
           </Field>
           <Field
@@ -551,7 +552,7 @@ export default function Users({ me, online: liveOnline, pushToast, onChanged }) 
               type="text"
               value={addForm.password}
               onChange={(event) => setAddForm((prev) => ({ ...prev, password: event.target.value }))}
-              placeholder="contoh: rahasia123"
+              placeholder="Minimal 12 karakter"
               autoComplete="new-password"
               required
             />
