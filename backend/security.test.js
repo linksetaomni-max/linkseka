@@ -8,6 +8,7 @@ import {
   PASSWORD_MIN_LENGTH,
   publicUser,
   sameOriginRequest,
+  sameOriginSocketRequest,
   validatePassword,
   validateWhatsAppJid,
 } from './security.js';
@@ -111,6 +112,36 @@ test('sameOriginRequest enforces host hygiene, cross-site fetch metadata, and al
     sameOriginRequest(
       mkReq({ origin: 'https://desktop.example.test', host: 'api.example.test' }),
       ['https://desktop.example.test'],
+    ),
+    true,
+  );
+});
+
+test('same-origin socket polling without Origin is allowed but cross-site requests are denied', () => {
+  const mkReq = (headers, protocol = 'https') => ({
+    protocol,
+    get: (name) => headers[name.toLowerCase()],
+  });
+
+  assert.equal(
+    sameOriginSocketRequest(mkReq({ host: 'app.example.test', 'sec-fetch-site': 'same-origin' })),
+    true,
+  );
+  assert.equal(
+    sameOriginSocketRequest(mkReq({ host: 'app.example.test', 'sec-fetch-site': 'cross-site' })),
+    false,
+  );
+  assert.equal(
+    sameOriginSocketRequest(mkReq({ host: 'app.example.test' })),
+    false,
+  );
+  assert.equal(
+    sameOriginSocketRequest(mkReq({ host: 'evil.test/path', 'sec-fetch-site': 'same-origin' })),
+    false,
+  );
+  assert.equal(
+    sameOriginSocketRequest(
+      mkReq({ origin: 'https://app.example.test', host: 'app.example.test' }),
     ),
     true,
   );

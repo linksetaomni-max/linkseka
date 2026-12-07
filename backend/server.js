@@ -41,6 +41,7 @@ import {
   PASSWORD_MIN_LENGTH,
   publicUser,
   sameOriginRequest,
+  sameOriginSocketRequest,
   validatePassword,
 } from './security.js';
 
@@ -90,7 +91,7 @@ const io = new SocketServer(httpServer, {
       protocol,
       get: (name) => req.headers[name.toLowerCase()],
     };
-    return callback(null, sameOriginRequest(adapter, allowedOrigins));
+    return callback(null, sameOriginSocketRequest(adapter, allowedOrigins));
   },
 });
 const PgSessionStore = connectPgSimple(session);

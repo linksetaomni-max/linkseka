@@ -47,6 +47,19 @@ export function sameOriginRequest(request, allowedOrigins = []) {
   }
 }
 
+export function sameOriginSocketRequest(request, allowedOrigins = []) {
+  const origin = request.get('origin');
+  if (origin) return sameOriginRequest(request, allowedOrigins);
+  if (request.get('sec-fetch-site') !== 'same-origin') return false;
+
+  const host = request.get('host');
+  return (
+    typeof host === 'string' &&
+    HOST_PATTERN.test(host) &&
+    (request.protocol === 'http' || request.protocol === 'https')
+  );
+}
+
 export function detectImageMimeType(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
   if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
