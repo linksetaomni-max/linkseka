@@ -18,6 +18,7 @@ import {
   Paperclip,
   PencilLine,
   Reply,
+  RefreshCw,
   RotateCcw,
   Save,
   Search,
@@ -235,8 +236,11 @@ export default function Inbox({
   onRequestNotifications,
 }) {
   const [search, setSearch] = useState('');
+  const [unreadOnly, setUnreadOnly] = useState(false);
   const [chatPages, setChatPages] = useState({});
+  const [refreshedChatSnapshots, setRefreshedChatSnapshots] = useState({});
   const [loadingChatAccount, setLoadingChatAccount] = useState(null);
+  const [refreshingInbox, setRefreshingInbox] = useState(false);
   const [thread, setThread] = useState(null);
   const [loadingThread, setLoadingThread] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -341,8 +345,11 @@ export default function Inbox({
       for (const chat of chatPages[key]?.chats || []) chatsById.set(chat.id, chat);
     }
     for (const chat of state.chats) chatsById.set(chat.id, chat);
+    for (const chat of refreshedChatSnapshots[`${selectedAccountId}\u0000${chatQuery}`] || []) {
+      chatsById.set(chat.id, chat);
+    }
     return [...chatsById.values()];
-  }, [state.accounts, state.chats, chatPages, chatQuery]);
+  }, [state.accounts, state.chats, chatPages, refreshedChatSnapshots, selectedAccountId, chatQuery]);
   const activeChat = allChats.find((chat) => chat.id === activeChatId) || null;
   const threadChat = thread?.chat?.id === activeChatId ? thread.chat : null;
   const lastThreadMessageId =
@@ -361,13 +368,14 @@ export default function Inbox({
     const query = search.trim().toLowerCase();
     return allChats.filter((item) => {
       if (item.accountId !== selectedAccountId) return false;
+      if (unreadOnly && !(item.unread > 0)) return false;
       if (!query) return true;
       return (
         item.name.toLowerCase().includes(query) ||
         (item.lastPreview || '').toLowerCase().includes(query)
       );
     });
-  }, [allChats, selectedAccountId, search]);
+  }, [allChats, selectedAccountId, search, unreadOnly]);
 
   const unreadByAccount = useMemo(
     () =>
@@ -384,6 +392,39 @@ export default function Inbox({
     [state.accounts, state.chats, state.stats.unreadByAccount],
   );
   const selectedUnread = unreadByAccount[selectedAccountId] || 0;
+
+  useEffect(() => {
+    setRefreshedChatSnapshots({});
+  }, [syncTick]);
+
+  const refreshInbox = async () => {
+    if (refreshingInbox) return;
+    setRefreshingInbox(true);
+    try {
+      const currentChatId = activeChatId;
+      const [page, latestThread] = await Promise.all([
+        api.chats({ accountId: selectedAccountId, q: chatQuery, limit: 100 }),
+        currentChatId ? api.messages(currentChatId) : Promise.resolve(null),
+        refresh({ throwOnError: true }),
+      ]);
+      const key = `${selectedAccountId}\u0000${chatQuery}`;
+      setRefreshedChatSnapshots((current) => ({ ...current, [key]: page.chats }));
+      setChatPages((current) => ({
+        ...current,
+        [key]: { chats: page.chats, nextCursor: page.nextCursor, hasMore: page.hasMore },
+      }));
+      if (latestThread?.chat?.id === currentChatId) setThread(latestThread);
+      pushToast({
+        type: 'success',
+        title: 'Percakapan diperbarui',
+        text: 'Daftar dan pesan terbaru yang sudah diterima server berhasil dimuat.',
+      });
+    } catch (err) {
+      pushToast({ type: 'error', title: 'Gagal memperbarui percakapan', text: err.message });
+    } finally {
+      setRefreshingInbox(false);
+    }
+  };
 
   const loadMoreChats = async (accountId) => {
     const key = `${accountId}\u0000${chatQuery}`;
@@ -1036,9 +1077,6 @@ export default function Inbox({
               </p>
             </div>
             <div className="flex items-center gap-1.5">
-              <Badge tone="indigo" dot>
-                {filteredChats.length} chat
-              </Badge>
               <IconButton
                 label={notificationLabel}
                 onClick={onRequestNotifications}
@@ -1070,6 +1108,55 @@ export default function Inbox({
               placeholder="Cari nama atau pesan…"
               className="h-9 w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 text-xs text-slate-700 outline-none placeholder:text-slate-400 focus:border-indigo-300"
             />
+          </div>
+
+          <div className="mt-2 flex items-center gap-1.5">
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5" aria-label="Filter percakapan">
+              <button
+                type="button"
+                aria-pressed={!unreadOnly}
+                onClick={() => {
+                  setUnreadOnly(false);
+                  setSelectedChatIds(new Set());
+                }}
+                className={cn(
+                  'rounded-md px-2.5 py-1 text-[10px] font-semibold transition',
+                  !unreadOnly ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700',
+                )}
+              >
+                Semua
+              </button>
+              <button
+                type="button"
+                aria-pressed={unreadOnly}
+                onClick={() => {
+                  setUnreadOnly(true);
+                  setSelectedChatIds(new Set());
+                }}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[10px] font-semibold transition',
+                  unreadOnly ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-500 hover:text-slate-700',
+                )}
+              >
+                Belum dibaca
+                {selectedUnread > 0 && (
+                  <span className="grid min-w-4 place-items-center rounded-full bg-red-600 px-1 text-[9px] leading-4 text-white">
+                    {selectedUnread > 99 ? '99+' : selectedUnread}
+                  </span>
+                )}
+              </button>
+            </div>
+            <span className="ml-auto text-[10px] text-slate-500">
+              {filteredChats.length} chat
+            </span>
+            <IconButton
+              label="Refresh daftar dan pesan"
+              onClick={refreshInbox}
+              disabled={refreshingInbox}
+              className="h-8 w-8 rounded-lg border border-slate-200 bg-white hover:border-indigo-200 hover:text-indigo-600 disabled:opacity-50"
+            >
+              <RefreshCw className={cn('h-3.5 w-3.5', refreshingInbox && 'animate-spin')} />
+            </IconButton>
           </div>
 
           {selectedCount > 0 && (

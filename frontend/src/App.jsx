@@ -156,7 +156,7 @@ export default function App() {
     }
   }, [pushToast]);
 
-  const refresh = useCallback(({ poll = false } = {}) => {
+  const refresh = useCallback(({ poll = false, throwOnError = false } = {}) => {
     if (refreshPromiseRef.current) {
       if (poll) pollRefreshPendingRef.current = true;
       return refreshPromiseRef.current;
@@ -177,11 +177,12 @@ export default function App() {
         return data;
       } catch (err) {
         setBootError(err.message);
+        if (throwOnError) throw err;
         return null;
       }
     })();
     refreshPromiseRef.current = pending;
-    pending.finally(() => {
+    const clearPending = () => {
       if (refreshPromiseRef.current === pending) {
         refreshPromiseRef.current = null;
         if (changed && (poll || pollRefreshPendingRef.current)) {
@@ -190,7 +191,8 @@ export default function App() {
         }
         pollRefreshPendingRef.current = false;
       }
-    });
+    };
+    pending.then(clearPending, clearPending);
     return pending;
   }, []);
 

@@ -105,7 +105,7 @@
  * @property {Object | null} [syncEvent]
  * @property {TemplateInsert | null} templateInsert
  * @property {() => void} [onTemplateHandled]
- * @property {() => Promise<unknown>} refresh
+ * @property {(options?: { poll?: boolean, throwOnError?: boolean }) => Promise<unknown>} refresh
  * @property {(toast: InboxToast) => void} pushToast
  * @property {(chatId: string) => void} onNewTicket
  * @property {(ticketId: string) => void} onOpenTicket
