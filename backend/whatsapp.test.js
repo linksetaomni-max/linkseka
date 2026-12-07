@@ -89,13 +89,13 @@ test('ignores unsupported upsert types and sessions without a handler', () => {
   assert.equal(received, false);
 });
 
-test('limits history sync to 100 chats and 25 most recent messages per chat across batches', async () => {
+test('limits history sync to 100 chats and 50 most recent messages per chat across batches', async () => {
   const received = [];
   const session = {
     onIncoming: async (...args) => received.push(args),
   };
   const chats = Array.from({ length: 101 }, (_, index) => ({ id: `chat-${index}@s.whatsapp.net` }));
-  const messages = Array.from({ length: 30 }, (_, index) => ({
+  const messages = Array.from({ length: 60 }, (_, index) => ({
     key: { remoteJid: 'chat-0@s.whatsapp.net', id: `message-${index}` },
     messageTimestamp: index + 1,
   }));
@@ -104,18 +104,18 @@ test('limits history sync to 100 chats and 25 most recent messages per chat acro
   await dispatchWhatsAppHistory('account-1', session, {
     chats: [{ id: 'chat-100@s.whatsapp.net' }],
     messages: [
-      { key: { remoteJid: 'chat-100@s.whatsapp.net', id: 'excluded-chat' }, messageTimestamp: 31 },
-      { key: { remoteJid: 'chat-0@s.whatsapp.net', id: 'excluded-message' }, messageTimestamp: 31 },
+      { key: { remoteJid: 'chat-100@s.whatsapp.net', id: 'excluded-chat' }, messageTimestamp: 61 },
+      { key: { remoteJid: 'chat-0@s.whatsapp.net', id: 'excluded-message' }, messageTimestamp: 61 },
     ],
   });
 
-  assert.equal(received.length, 25);
+  assert.equal(received.length, 50);
   assert.equal(session.historyChatIds.size, 100);
   assert.equal(session.historyChatIds.has('chat-99@s.whatsapp.net'), true);
   assert.equal(session.historyChatIds.has('chat-100@s.whatsapp.net'), false);
   assert.deepEqual(
     received.map(([, message]) => message.key.id),
-    Array.from({ length: 25 }, (_, index) => `message-${29 - index}`),
+    Array.from({ length: 50 }, (_, index) => `message-${59 - index}`),
   );
   assert.equal(received.at(-1)[2].notifySync, true);
   assert.equal(received.slice(0, -1).every(([, , options]) => options.notifySync === false), true);

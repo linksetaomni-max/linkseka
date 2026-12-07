@@ -19,7 +19,7 @@ import {
 const sessions = new Map();
 const MAX_MEDIA_BYTES = 10 * 1024 * 1024;
 const MAX_HISTORY_CHATS = 100;
-const MAX_HISTORY_MESSAGES_PER_CHAT = 25;
+const MAX_HISTORY_MESSAGES_PER_CHAT = 50;
 const ALLOWED_IMAGE_EXTENSIONS = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
