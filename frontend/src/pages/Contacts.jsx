@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Download, Plus, RefreshCw, Search, Trash2, UserRound } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Download, Plus, RefreshCw, Search, Trash2, Upload, UserRound } from 'lucide-react';
 import {
   Avatar,
   Button,
@@ -26,6 +26,8 @@ export default function Contacts({ state, refresh, pushToast }) {
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [syncing, setSyncing] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const importInputRef = useRef(null);
 
   const load = async () => {
     setLoading(true);
@@ -135,6 +137,36 @@ export default function Contacts({ state, refresh, pushToast }) {
     }
   };
 
+  const importCsv = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.csv')) {
+      pushToast({ type: 'warning', title: 'File tidak valid', text: 'Pilih file berformat CSV.' });
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      pushToast({ type: 'warning', title: 'File terlalu besar', text: 'Ukuran CSV maksimal 5 MB.' });
+      return;
+    }
+    setImporting(true);
+    try {
+      const csv = await file.text();
+      const result = await api.importContacts(csv);
+      await load();
+      await refresh();
+      pushToast({
+        type: 'success',
+        title: 'CSV berhasil diimpor',
+        text: `${result.created} ditambahkan, ${result.updated} diperbarui, ${result.skipped} dilewati.`,
+      });
+    } catch (error) {
+      pushToast({ type: 'error', title: 'Gagal mengimpor CSV', text: error.message });
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const accountName = useMemo(
     () => Object.fromEntries((state.accounts || []).map((account) => [account.id, account.label])),
     [state.accounts],
@@ -154,6 +186,22 @@ export default function Contacts({ state, refresh, pushToast }) {
         </div>
         <div className="flex gap-2">
           <Button variant="secondary" icon={RefreshCw} onClick={syncContacts} loading={syncing}>Sinkronkan</Button>
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".csv,text/csv"
+            className="sr-only"
+            onChange={importCsv}
+            disabled={importing}
+          />
+          <Button
+            variant="secondary"
+            icon={Upload}
+            loading={importing}
+            onClick={() => importInputRef.current?.click()}
+          >
+            Impor CSV
+          </Button>
           <Button variant="secondary" icon={Download} onClick={() => exportContacts('csv')}>Ekspor CSV</Button>
           <Button variant="secondary" icon={Download} onClick={() => exportContacts('vcf')}>Ekspor VCF</Button>
           <Button icon={Plus} onClick={openCreate}>Tambah</Button>

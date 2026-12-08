@@ -143,7 +143,7 @@ const apiLimiter = rateLimit({
   message: { error: 'Terlalu banyak permintaan. Coba lagi sebentar.' },
 });
 app.use('/api', apiLimiter);
-app.use(express.json({ limit: '1mb', type: 'application/json' }));
+app.use(express.json({ limit: '6mb', type: 'application/json' }));
 app.use('/api', (request, response, next) => {
   response.set('Cache-Control', 'no-store');
   next();
@@ -270,6 +270,46 @@ function cleanText(value, field, maxLength, { optional = false } = {}) {
   if (!text && !optional) throw httpError(400, `${field} wajib diisi.`);
   if (text.length > maxLength) throw httpError(400, `${field} terlalu panjang.`);
   return text;
+}
+
+function parseCsv(text) {
+  const source = String(text || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  if (!source.trim()) return [];
+  const firstLine = source.split('\n')[0];
+  const candidates = [',', ';', '\t'];
+  const delimiter = candidates.reduce((best, candidate) =>
+    firstLine.split(candidate).length > firstLine.split(best).length ? candidate : best,
+  ',');
+  const rows = [];
+  let row = [];
+  let value = '';
+  let quoted = false;
+  for (let index = 0; index < source.length; index += 1) {
+    const char = source[index];
+    if (char === '"') {
+      if (quoted && source[index + 1] === '"') {
+        value += '"';
+        index += 1;
+      } else {
+        quoted = !quoted;
+      }
+    } else if (char === delimiter && !quoted) {
+      row.push(value);
+      value = '';
+    } else if (char === '\n' && !quoted) {
+      row.push(value);
+      if (row.some((cell) => String(cell).trim())) rows.push(row);
+      row = [];
+      value = '';
+    } else {
+      value += char;
+    }
+  }
+  row.push(value);
+  if (row.some((cell) => String(cell).trim())) rows.push(row);
+  if (!rows.length) return [];
+  const headers = rows.shift().map((header) => String(header).trim().toLowerCase());
+  return rows.map((cells) => Object.fromEntries(headers.map((header, index) => [header, String(cells[index] || '').trim()])));
 }
 
 function cleanRole(value) {
@@ -1219,6 +1259,54 @@ app.post('/api/contacts/sync', loadUser, asyncRoute(async (request, response) =>
 
   touchState();
   response.json({ ok: true, created, updated, total: chats.length });
+}));
+
+app.post('/api/contacts/import', loadUser, asyncRoute(async (request, response) => {
+  const csv = cleanText(request.body?.csv, 'Isi CSV', 5 * 1024 * 1024, { optional: false });
+  const records = parseCsv(csv).slice(0, 5000);
+  let created = 0;
+  let updated = 0;
+  let skipped = 0;
+  for (const record of records) {
+    const name = record.name || record.nama || record.fullname || record['full name'] || record.displayname || '';
+    const phone = record.phone || record['phone number'] || record['nomor telepon'] || record.telepon || record.mobile || '';
+    const email = record.email || record['e-mail'] || record['alamat email'] || '';
+    const notes = record.notes || record.note || record.catatan || '';
+    if (!name.trim()) {
+      skipped += 1;
+      continue;
+    }
+    if (name.length > 120 || phone.length > 40 || email.length > 160 || notes.length > 1000) {
+      skipped += 1;
+      continue;
+    }
+    let existing = null;
+    if (phone) {
+      const result = await pool.query(
+        `SELECT id FROM contacts
+         WHERE account_id IS NULL AND phone = $1 LIMIT 1`,
+        [phone],
+      );
+      existing = result.rows[0] || null;
+    }
+    if (existing) {
+      await pool.query(
+        `UPDATE contacts SET name = $1, phone = $2, email = $3, notes = $4, updated_at = now()
+         WHERE id = $5`,
+        [name.trim(), phone, email, notes, existing.id],
+      );
+      updated += 1;
+    } else {
+      await pool.query(
+        `INSERT INTO contacts (name, phone, email, notes, created_by)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [name.trim(), phone, email, notes, request.user.id],
+      );
+      created += 1;
+    }
+  }
+  touchState();
+  response.json({ ok: true, created, updated, skipped, total: records.length });
 }));
 
 app.post('/api/contacts', loadUser, asyncRoute(async (request, response) => {
