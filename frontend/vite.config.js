@@ -3,6 +3,22 @@ import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite';
 
 const apiProxyTarget = process.env.API_PROXY_TARGET || 'http://localhost:8788';
+const proxyToHttps = apiProxyTarget.startsWith('https://');
+
+function createApiProxyOptions({ ws = false } = {}) {
+  return {
+    target: apiProxyTarget,
+    changeOrigin: proxyToHttps,
+    ...(ws && { ws: true }),
+    ...(proxyToHttps && {
+      configure: (proxy) => {
+        proxy.on('proxyReq', (proxyRequest) => {
+          proxyRequest.setHeader('origin', apiProxyTarget);
+        });
+      },
+    }),
+  };
+}
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
@@ -10,13 +26,8 @@ export default defineConfig({
     port: Number(process.env.VITE_PORT) || 5173,
     strictPort: true,
     proxy: {
-      '/api': {
-        target: apiProxyTarget,
-      },
-      '/socket.io': {
-        target: apiProxyTarget,
-        ws: true,
-      },
+      '/api': createApiProxyOptions(),
+      '/socket.io': createApiProxyOptions({ ws: true }),
     },
   },
   build: {
