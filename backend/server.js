@@ -1387,6 +1387,26 @@ app.patch('/api/contacts/:id', loadUser, asyncRoute(async (request, response) =>
   response.json({ contact: formatContact(rows[0]) });
 }));
 
+app.delete('/api/contacts/bulk-delete', loadUser, asyncRoute(async (request, response) => {
+  const ids = request.body?.ids;
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > 5000 || ids.some((id) => !isValidUuid(id))) {
+    throw httpError(400, 'Pilih antara 1 dan 5000 kontak yang valid.');
+  }
+  const uniqueIds = [...new Set(ids)];
+  const { rows } = await pool.query(
+    `DELETE FROM contacts c
+     WHERE c.id = ANY($1::uuid[])
+       AND ($2 = 'admin' OR c.account_id IS NULL OR EXISTS (
+         SELECT 1 FROM user_accounts ua
+         WHERE ua.user_id = $3 AND ua.account_id = c.account_id
+       ))
+     RETURNING c.id`,
+    [uniqueIds, request.user.role, request.user.id],
+  );
+  if (rows.length) touchState();
+  response.json({ ok: true, deleted: rows.length });
+}));
+
 app.delete('/api/contacts/:id', loadUser, asyncRoute(async (request, response) => {
   await getAccessibleContact(request.user, request.params.id);
   await pool.query('DELETE FROM contacts WHERE id = $1', [request.params.id]);

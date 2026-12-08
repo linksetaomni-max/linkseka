@@ -152,6 +152,8 @@ export const api = {
     request(`/contacts/${id(contactId)}`, { method: 'PATCH', body: payload }),
   deleteContact: (contactId) =>
     request(`/contacts/${id(contactId)}`, { method: 'DELETE' }),
+  bulkDeleteContacts: (ids) =>
+    request('/contacts/bulk-delete', { method: 'DELETE', body: { ids } }),
   exportContacts: async (format = 'csv') => {
     const res = await fetch(`/api/contacts/export?format=${encodeURIComponent(format)}`, {
       credentials: 'same-origin',

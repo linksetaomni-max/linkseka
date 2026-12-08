@@ -25,7 +25,10 @@ export default function Contacts({ state, refresh, pushToast }) {
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [selectedContactIds, setSelectedContactIds] = useState(() => new Set());
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [deletingSelected, setDeletingSelected] = useState(false);
   const [importing, setImporting] = useState(false);
   const importInputRef = useRef(null);
 
@@ -34,6 +37,7 @@ export default function Contacts({ state, refresh, pushToast }) {
     try {
       const data = await api.contacts({ q: search });
       setContacts(data.contacts || []);
+      setSelectedContactIds(new Set());
     } catch (error) {
       pushToast({ type: 'error', title: 'Gagal memuat kontak', text: error.message });
     } finally {
@@ -110,6 +114,44 @@ export default function Contacts({ state, refresh, pushToast }) {
     }
   };
 
+  const selectedIds = contacts
+    .filter((contact) => selectedContactIds.has(contact.id))
+    .map((contact) => contact.id);
+  const allVisibleSelected = contacts.length > 0 && selectedIds.length === contacts.length;
+
+  const toggleContactSelection = (contactId) => {
+    setSelectedContactIds((current) => {
+      const next = new Set(current);
+      if (next.has(contactId)) next.delete(contactId);
+      else next.add(contactId);
+      return next;
+    });
+  };
+
+  const toggleAllVisible = () => {
+    setSelectedContactIds(allVisibleSelected ? new Set() : new Set(contacts.map((contact) => contact.id)));
+  };
+
+  const removeSelectedContacts = async () => {
+    if (!selectedIds.length) return;
+    setDeletingSelected(true);
+    try {
+      const result = await api.bulkDeleteContacts(selectedIds);
+      await load();
+      await refresh();
+      setBulkDeleteOpen(false);
+      pushToast({
+        type: 'success',
+        title: 'Kontak dihapus',
+        text: `${result.deleted} kontak terpilih dihapus dari aplikasi.`,
+      });
+    } catch (error) {
+      pushToast({ type: 'error', title: 'Gagal menghapus kontak', text: error.message });
+    } finally {
+      setDeletingSelected(false);
+    }
+  };
+
   const exportContacts = async (format) => {
     try {
       await api.exportContacts(format);
@@ -179,13 +221,24 @@ export default function Contacts({ state, refresh, pushToast }) {
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <Input
             value={search}
-            onChange={(event) => setSearch(event.target.value)}
+            onChange={(event) => {
+              setSelectedContactIds(new Set());
+              setSearch(event.target.value);
+            }}
             placeholder="Cari nama, nomor, atau email..."
             className="pl-9"
           />
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
           <Button variant="secondary" icon={RefreshCw} onClick={syncContacts} loading={syncing}>Sinkronkan</Button>
+          <Button
+            variant="danger"
+            icon={Trash2}
+            disabled={!selectedIds.length}
+            onClick={() => setBulkDeleteOpen(true)}
+          >
+            Hapus terpilih ({selectedIds.length})
+          </Button>
           <input
             ref={importInputRef}
             type="file"
@@ -218,35 +271,53 @@ export default function Contacts({ state, refresh, pushToast }) {
             description="Tambahkan kontak manual atau simpan langsung dari percakapan WhatsApp."
           />
         ) : (
-          <div className="divide-y divide-slate-100">
-            {contacts.map((contact) => (
-              <button
-                type="button"
-                key={contact.id}
-                onClick={() => openEdit(contact)}
-                className="flex w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-slate-50"
-              >
-                <Avatar name={contact.name} size="sm" />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-semibold text-slate-900">{contact.name}</div>
-                  <div className="mt-0.5 flex flex-wrap gap-x-3 text-[11px] text-slate-500">
-                    {contact.phone && <span>{contact.phone}</span>}
-                    {contact.email && <span>{contact.email}</span>}
-                    {contact.accountId && <span>{accountName[contact.accountId] || 'WhatsApp'}</span>}
-                  </div>
-                </div>
-                <IconButton
-                  label={`Hapus ${contact.name}`}
-                  className="text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    setDeleteTarget(contact);
-                  }}
+          <div>
+            <label className="flex items-center gap-2 border-b border-slate-100 px-4 py-3 text-xs font-medium text-slate-600">
+              <input
+                type="checkbox"
+                checked={allVisibleSelected}
+                onChange={toggleAllVisible}
+                aria-label="Pilih semua kontak yang ditampilkan"
+                className="h-4 w-4 rounded border-slate-300 accent-red-600"
+              />
+              Pilih semua kontak yang ditampilkan
+            </label>
+            <div className="divide-y divide-slate-100">
+              {contacts.map((contact) => (
+                <div
+                  key={contact.id}
+                  className="flex items-center gap-3 px-4 py-3 transition hover:bg-slate-50"
                 >
-                  <Trash2 className="h-4 w-4" />
-                </IconButton>
-              </button>
-            ))}
+                  <input
+                    type="checkbox"
+                    checked={selectedContactIds.has(contact.id)}
+                    onChange={() => toggleContactSelection(contact.id)}
+                    aria-label={`Pilih ${contact.name}`}
+                    className="h-4 w-4 shrink-0 rounded border-slate-300 accent-red-600"
+                  />
+                  <Avatar name={contact.name} size="sm" />
+                  <button
+                    type="button"
+                    onClick={() => openEdit(contact)}
+                    className="min-w-0 flex-1 text-left"
+                  >
+                    <div className="truncate text-sm font-semibold text-slate-900">{contact.name}</div>
+                    <div className="mt-0.5 flex flex-wrap gap-x-3 text-[11px] text-slate-500">
+                      {contact.phone && <span>{contact.phone}</span>}
+                      {contact.email && <span>{contact.email}</span>}
+                      {contact.accountId && <span>{accountName[contact.accountId] || 'WhatsApp'}</span>}
+                    </div>
+                  </button>
+                  <IconButton
+                    label={`Hapus ${contact.name}`}
+                    className="text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                    onClick={() => setDeleteTarget(contact)}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </IconButton>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </Card>
@@ -285,6 +356,15 @@ export default function Contacts({ state, refresh, pushToast }) {
         confirmLabel="Hapus"
         onConfirm={removeContact}
         onClose={() => setDeleteTarget(null)}
+      />
+      <ConfirmDialog
+        open={bulkDeleteOpen}
+        title="Hapus kontak terpilih?"
+        description={`${selectedIds.length} kontak yang dipilih akan dihapus dari aplikasi. Chat dan kontak di WhatsApp tidak akan dihapus. Tindakan ini tidak dapat dibatalkan.`}
+        confirmLabel="Hapus terpilih"
+        loading={deletingSelected}
+        onConfirm={removeSelectedContacts}
+        onClose={() => !deletingSelected && setBulkDeleteOpen(false)}
       />
     </div>
   );
