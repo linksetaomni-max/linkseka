@@ -12,6 +12,7 @@ import helmet from 'helmet';
 import { createServer } from 'node:http';
 import { Server as SocketServer } from 'socket.io';
 import { decodeCursor, encodeCursor } from './cursors.js';
+import { getContactImportValues } from './contact-import.js';
 import { createPool } from './db.js';
 import { friendlyGeminiError, generateGeminiReply } from './gemini.js';
 import { extractWhatsAppMessage } from './whatsapp-message.js';
@@ -549,7 +550,11 @@ async function handleWhatsAppMessage(
     `INSERT INTO chats (account_id, name, wa_jid, is_group, last_preview, last_message_at, unread, phone)
      VALUES ($1, $2, $3, $4, $5, to_timestamp($6), 0, $8)
      ON CONFLICT (account_id, wa_jid) DO UPDATE SET
-       name = CASE WHEN EXCLUDED.name = '' THEN chats.name ELSE EXCLUDED.name END,
+       name = CASE
+         WHEN EXCLUDED.name = '' THEN chats.name
+         WHEN chats.name <> '' AND chats.name <> COALESCE(chats.phone, '') THEN chats.name
+         ELSE EXCLUDED.name
+       END,
        phone = CASE WHEN EXCLUDED.phone = '' THEN chats.phone ELSE EXCLUDED.phone END,
        last_preview = CASE
          WHEN EXCLUDED.last_message_at >= COALESCE(chats.last_message_at, to_timestamp(0))
@@ -1263,16 +1268,20 @@ app.post('/api/contacts/sync', loadUser, asyncRoute(async (request, response) =>
 
 app.post('/api/contacts/import', loadUser, asyncRoute(async (request, response) => {
   const csv = cleanText(request.body?.csv, 'Isi CSV', 5 * 1024 * 1024, { optional: false });
+  if (request.body?.syncChatNames !== undefined && typeof request.body.syncChatNames !== 'boolean') {
+    throw httpError(400, 'Opsi sinkron nama chat tidak valid.', 'INVALID_FIELD');
+  }
+  const syncChatNames = request.body?.syncChatNames === true;
   const records = parseCsv(csv).slice(0, 5000);
   let created = 0;
   let updated = 0;
   let skipped = 0;
+  let chatsUpdated = 0;
   for (const record of records) {
-    const name = record.name || record.nama || record.fullname || record['full name'] || record.displayname || '';
-    const phone = record.phone || record['phone number'] || record['nomor telepon'] || record.telepon || record.mobile || '';
+    const { name, phone } = getContactImportValues(record);
     const email = record.email || record['e-mail'] || record['alamat email'] || '';
     const notes = record.notes || record.note || record.catatan || '';
-    if (!name.trim()) {
+    if (!name) {
       skipped += 1;
       continue;
     }
@@ -1284,7 +1293,9 @@ app.post('/api/contacts/import', loadUser, asyncRoute(async (request, response) 
     if (phone) {
       const result = await pool.query(
         `SELECT id FROM contacts
-         WHERE account_id IS NULL AND phone = $1 LIMIT 1`,
+         WHERE account_id IS NULL
+           AND regexp_replace(phone, '[^0-9]', '', 'g') = $1
+         LIMIT 1`,
         [phone],
       );
       existing = result.rows[0] || null;
@@ -1304,9 +1315,22 @@ app.post('/api/contacts/import', loadUser, asyncRoute(async (request, response) 
       );
       created += 1;
     }
+    if (syncChatNames && phone.length >= 8 && phone.length <= 15) {
+      const { rowCount } = await pool.query(
+        `UPDATE chats c SET name = $1, updated_at = now()
+         WHERE c.is_group = false
+           AND regexp_replace(COALESCE(c.phone, ''), '[^0-9]', '', 'g') = $2
+           AND ($3 = 'admin' OR EXISTS (
+             SELECT 1 FROM user_accounts ua
+             WHERE ua.user_id = $4 AND ua.account_id = c.account_id
+           ))`,
+        [name, phone, request.user.role, request.user.id],
+      );
+      chatsUpdated += rowCount;
+    }
   }
   touchState();
-  response.json({ ok: true, created, updated, skipped, total: records.length });
+  response.json({ ok: true, created, updated, skipped, chatsUpdated, total: records.length });
 }));
 
 app.post('/api/contacts', loadUser, asyncRoute(async (request, response) => {

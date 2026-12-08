@@ -144,7 +144,8 @@ export const api = {
     return request(`/contacts${query ? `?${query}` : ''}`);
   },
   syncContacts: () => request('/contacts/sync', { method: 'POST', body: {} }),
-  importContacts: (csv) => request('/contacts/import', { method: 'POST', body: { csv } }),
+  importContacts: (csv, syncChatNames = false) =>
+    request('/contacts/import', { method: 'POST', body: { csv, syncChatNames } }),
   createContact: (payload) => request('/contacts', { method: 'POST', body: payload }),
   saveContactFromChat: (chatId, payload = {}) =>
     request(`/contacts/from-chat/${id(chatId)}`, { method: 'POST', body: payload }),

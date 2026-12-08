@@ -30,6 +30,7 @@ export default function Contacts({ state, refresh, pushToast }) {
   const [syncing, setSyncing] = useState(false);
   const [deletingSelected, setDeletingSelected] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [syncChatNamesOnImport, setSyncChatNamesOnImport] = useState(false);
   const importInputRef = useRef(null);
 
   const load = async () => {
@@ -194,13 +195,13 @@ export default function Contacts({ state, refresh, pushToast }) {
     setImporting(true);
     try {
       const csv = await file.text();
-      const result = await api.importContacts(csv);
+      const result = await api.importContacts(csv, syncChatNamesOnImport);
       await load();
       await refresh();
       pushToast({
         type: 'success',
         title: 'CSV berhasil diimpor',
-        text: `${result.created} ditambahkan, ${result.updated} diperbarui, ${result.skipped} dilewati.`,
+        text: `${result.created} ditambahkan, ${result.updated} diperbarui, ${result.skipped} dilewati.${syncChatNamesOnImport ? ` ${result.chatsUpdated} nama chat diperbarui.` : ''}`,
       });
     } catch (error) {
       pushToast({ type: 'error', title: 'Gagal mengimpor CSV', text: error.message });
@@ -247,6 +248,18 @@ export default function Contacts({ state, refresh, pushToast }) {
             onChange={importCsv}
             disabled={importing}
           />
+          <label
+            className="flex items-center gap-1.5 px-2 text-xs text-slate-600"
+            title="Perbarui nama chat WhatsApp yang nomor teleponnya cocok dengan CSV."
+          >
+            <input
+              type="checkbox"
+              checked={syncChatNamesOnImport}
+              onChange={(event) => setSyncChatNamesOnImport(event.target.checked)}
+              className="h-4 w-4 rounded border-slate-300 accent-indigo-600"
+            />
+            Sinkronkan nama chat
+          </label>
           <Button
             variant="secondary"
             icon={Upload}
