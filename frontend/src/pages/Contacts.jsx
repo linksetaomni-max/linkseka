@@ -1,0 +1,243 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Download, Plus, RefreshCw, Search, Trash2, UserRound } from 'lucide-react';
+import {
+  Avatar,
+  Button,
+  Card,
+  ConfirmDialog,
+  EmptyState,
+  Field,
+  IconButton,
+  Input,
+  Modal,
+  Textarea,
+} from '../components/ui.jsx';
+import { api } from '../lib/api.js';
+
+const EMPTY_FORM = { name: '', phone: '', email: '', notes: '', accountId: '', chatId: '' };
+
+export default function Contacts({ state, refresh, pushToast }) {
+  const [contacts, setContacts] = useState([]);
+  const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [formOpen, setFormOpen] = useState(false);
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [editing, setEditing] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [syncing, setSyncing] = useState(false);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const data = await api.contacts({ q: search });
+      setContacts(data.contacts || []);
+    } catch (error) {
+      pushToast({ type: 'error', title: 'Gagal memuat kontak', text: error.message });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    const timer = setTimeout(load, 200);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const openCreate = () => {
+    setEditing(null);
+    setForm(EMPTY_FORM);
+    setFormOpen(true);
+  };
+
+  const openEdit = (contact) => {
+    setEditing(contact);
+    setForm({
+      name: contact.name,
+      phone: contact.phone || '',
+      email: contact.email || '',
+      notes: contact.notes || '',
+      accountId: contact.accountId || '',
+      chatId: contact.chatId || '',
+    });
+    setFormOpen(true);
+  };
+
+  const save = async () => {
+    if (!form.name.trim()) {
+      pushToast({ type: 'warning', title: 'Nama wajib diisi', text: 'Masukkan nama kontak.' });
+      return;
+    }
+    setSaving(true);
+    try {
+      if (editing) {
+        await api.updateContact(editing.id, {
+          name: form.name,
+          phone: form.phone,
+          email: form.email,
+          notes: form.notes,
+        });
+      } else {
+        await api.createContact(form);
+      }
+      await load();
+      await refresh();
+      setFormOpen(false);
+      pushToast({
+        type: 'success',
+        title: editing ? 'Kontak diperbarui' : 'Kontak ditambahkan',
+        text: form.name,
+      });
+    } catch (error) {
+      pushToast({ type: 'error', title: 'Gagal menyimpan kontak', text: error.message });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const removeContact = async () => {
+    if (!deleteTarget) return;
+    try {
+      await api.deleteContact(deleteTarget.id);
+      setContacts((items) => items.filter((item) => item.id !== deleteTarget.id));
+      await refresh();
+      setDeleteTarget(null);
+      pushToast({ type: 'success', title: 'Kontak dihapus', text: deleteTarget.name });
+    } catch (error) {
+      pushToast({ type: 'error', title: 'Gagal menghapus kontak', text: error.message });
+    }
+  };
+
+  const exportContacts = async (format) => {
+    try {
+      await api.exportContacts(format);
+      pushToast({ type: 'success', title: 'Kontak diekspor', text: `Format ${format.toUpperCase()}` });
+    } catch (error) {
+      pushToast({ type: 'error', title: 'Gagal mengekspor kontak', text: error.message });
+    }
+  };
+
+  const syncContacts = async () => {
+    setSyncing(true);
+    try {
+      const data = await api.syncContacts();
+      await load();
+      await refresh();
+      pushToast({
+        type: 'success',
+        title: 'Kontak disinkronkan',
+        text: `${data.created} ditambahkan, ${data.updated} diperbarui.`,
+      });
+    } catch (error) {
+      pushToast({ type: 'error', title: 'Sinkronisasi gagal', text: error.message });
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const accountName = useMemo(
+    () => Object.fromEntries((state.accounts || []).map((account) => [account.id, account.label])),
+    [state.accounts],
+  );
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+        <div className="relative max-w-md flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <Input
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Cari nama, nomor, atau email..."
+            className="pl-9"
+          />
+        </div>
+        <div className="flex gap-2">
+          <Button variant="secondary" icon={RefreshCw} onClick={syncContacts} loading={syncing}>Sinkronkan</Button>
+          <Button variant="secondary" icon={Download} onClick={() => exportContacts('csv')}>Ekspor CSV</Button>
+          <Button variant="secondary" icon={Download} onClick={() => exportContacts('vcf')}>Ekspor VCF</Button>
+          <Button icon={Plus} onClick={openCreate}>Tambah</Button>
+        </div>
+      </div>
+
+      <Card className="overflow-hidden p-0">
+        {loading ? (
+          <div className="py-16 text-center text-xs text-slate-500">Memuat kontak...</div>
+        ) : !contacts.length ? (
+          <EmptyState
+            icon={UserRound}
+            title="Belum ada kontak"
+            description="Tambahkan kontak manual atau simpan langsung dari percakapan WhatsApp."
+          />
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {contacts.map((contact) => (
+              <button
+                type="button"
+                key={contact.id}
+                onClick={() => openEdit(contact)}
+                className="flex w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-slate-50"
+              >
+                <Avatar name={contact.name} size="sm" />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-semibold text-slate-900">{contact.name}</div>
+                  <div className="mt-0.5 flex flex-wrap gap-x-3 text-[11px] text-slate-500">
+                    {contact.phone && <span>{contact.phone}</span>}
+                    {contact.email && <span>{contact.email}</span>}
+                    {contact.accountId && <span>{accountName[contact.accountId] || 'WhatsApp'}</span>}
+                  </div>
+                </div>
+                <IconButton
+                  label={`Hapus ${contact.name}`}
+                  className="text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setDeleteTarget(contact);
+                  }}
+                >
+                  <Trash2 className="h-4 w-4" />
+                </IconButton>
+              </button>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      <Modal
+        open={formOpen}
+        onClose={() => !saving && setFormOpen(false)}
+        title={editing ? 'Edit kontak' : 'Tambah kontak'}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setFormOpen(false)} disabled={saving}>Batal</Button>
+            <Button onClick={save} disabled={saving}>{saving ? 'Menyimpan...' : 'Simpan'}</Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <Field label="Nama" required>
+            <Input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
+          </Field>
+          <Field label="Nomor telepon">
+            <Input value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} placeholder="628..." />
+          </Field>
+          <Field label="Email">
+            <Input type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} />
+          </Field>
+          <Field label="Catatan">
+            <Textarea value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} rows={3} />
+          </Field>
+        </div>
+      </Modal>
+
+      <ConfirmDialog
+        open={!!deleteTarget}
+        title="Hapus kontak?"
+        description={deleteTarget ? `${deleteTarget.name} akan dihapus dari daftar kontak.` : ''}
+        confirmLabel="Hapus"
+        onConfirm={removeContact}
+        onClose={() => setDeleteTarget(null)}
+      />
+    </div>
+  );
+}

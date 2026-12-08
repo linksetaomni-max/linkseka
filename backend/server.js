@@ -1134,6 +1134,215 @@ app.post('/api/users/:id/password', loadUser, requireAdmin, asyncRoute(async (re
   response.json({ ok: true });
 }));
 
+function formatContact(row) {
+  return {
+    id: row.id,
+    accountId: row.account_id,
+    chatId: row.chat_id,
+    name: row.name,
+    phone: row.phone,
+    email: row.email,
+    waJid: row.wa_jid,
+    notes: row.notes,
+    createdAt: new Date(row.created_at).getTime(),
+    updatedAt: new Date(row.updated_at).getTime(),
+  };
+}
+
+async function getAccessibleContact(user, contactId) {
+  const { rows } = await pool.query(
+    `SELECT c.* FROM contacts c
+     WHERE c.id = $1
+       AND ($2 = 'admin' OR c.account_id IS NULL OR EXISTS (
+         SELECT 1 FROM user_accounts ua
+         WHERE ua.user_id = $3 AND ua.account_id = c.account_id
+       ))`,
+    [contactId, user.role, user.id],
+  );
+  if (!rows[0]) throw httpError(404, 'Kontak tidak ditemukan.', 'NOT_FOUND');
+  return rows[0];
+}
+
+app.get('/api/contacts', loadUser, asyncRoute(async (request, response) => {
+  const query = request.query.q
+    ? escapeLikePattern(cleanText(request.query.q, 'Pencarian', 200, { optional: true }))
+    : '';
+  const { rows } = await pool.query(
+    `SELECT c.* FROM contacts c
+     WHERE ($1 = 'admin' OR c.account_id IS NULL OR EXISTS (
+       SELECT 1 FROM user_accounts ua
+       WHERE ua.user_id = $2 AND ua.account_id = c.account_id
+     ))
+     AND ($3 = '' OR c.name ILIKE '%' || $3 || '%' ESCAPE '\\'
+       OR c.phone ILIKE '%' || $3 || '%' ESCAPE '\\'
+       OR c.email ILIKE '%' || $3 || '%' ESCAPE '\\')
+     ORDER BY c.name ASC, c.created_at DESC`,
+    [request.user.role, request.user.id, query],
+  );
+  response.json({ contacts: rows.map(formatContact) });
+}));
+
+app.post('/api/contacts/sync', loadUser, asyncRoute(async (request, response) => {
+  const { rows: chats } = await pool.query(
+    `SELECT c.id, c.account_id, c.name, c.phone, c.wa_jid
+     FROM chats c
+     WHERE c.archived_at IS NULL
+       AND c.is_group = false
+       AND COALESCE(c.phone, '') <> ''
+       AND ($1 = 'admin' OR EXISTS (
+         SELECT 1 FROM user_accounts ua
+         WHERE ua.user_id = $2 AND ua.account_id = c.account_id
+       ))`,
+    [request.user.role, request.user.id],
+  );
+
+  let created = 0;
+  let updated = 0;
+  for (const chat of chats) {
+    const name = String(chat.name || '').trim() || 'Kontak WhatsApp';
+    const existing = await pool.query(
+      `SELECT id FROM contacts
+       WHERE account_id = $1 AND phone = $2 LIMIT 1`,
+      [chat.account_id, chat.phone],
+    );
+    await pool.query(
+      `INSERT INTO contacts (account_id, chat_id, name, phone, wa_jid, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (account_id, phone) WHERE phone <> ''
+       DO UPDATE SET name = EXCLUDED.name, chat_id = EXCLUDED.chat_id,
+                     wa_jid = EXCLUDED.wa_jid, updated_at = now()`,
+      [chat.account_id, chat.id, name.slice(0, 120), chat.phone.slice(0, 40), chat.wa_jid, request.user.id],
+    );
+    if (existing.rowCount) updated += 1;
+    else created += 1;
+  }
+
+  touchState();
+  response.json({ ok: true, created, updated, total: chats.length });
+}));
+
+app.post('/api/contacts', loadUser, asyncRoute(async (request, response) => {
+  const name = cleanText(request.body?.name, 'Nama kontak', 120);
+  const phone = cleanText(request.body?.phone, 'Nomor telepon', 40, { optional: true });
+  const email = cleanText(request.body?.email, 'Email', 160, { optional: true });
+  const notes = cleanText(request.body?.notes, 'Catatan', 1000, { optional: true });
+  const accountId = request.body?.accountId || null;
+  const chatId = request.body?.chatId || null;
+  const waJid = cleanText(request.body?.waJid, 'WhatsApp JID', 120, { optional: true });
+  if (accountId) {
+    if (!isValidUuid(accountId)) throw httpError(400, 'ID akun tidak valid.', 'INVALID_ID');
+    await ensureAccountAccess(request.user, accountId);
+  }
+  if (chatId) {
+    if (!isValidUuid(chatId)) throw httpError(400, 'ID percakapan tidak valid.', 'INVALID_ID');
+    await getAccessibleChat(request.user, chatId);
+  }
+  let result;
+  if (phone && accountId) {
+    result = await pool.query(
+      `INSERT INTO contacts (account_id, chat_id, name, phone, email, wa_jid, notes, created_by)
+       VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8)
+       ON CONFLICT (account_id, phone) WHERE phone <> ''
+       DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email, wa_jid = EXCLUDED.wa_jid,
+                     notes = EXCLUDED.notes, chat_id = COALESCE(EXCLUDED.chat_id, contacts.chat_id),
+                     updated_at = now()
+       RETURNING *`,
+      [accountId, chatId || '', name, phone, email, waJid, notes, request.user.id],
+    );
+  } else {
+    result = await pool.query(
+      `INSERT INTO contacts (account_id, chat_id, name, phone, email, wa_jid, notes, created_by)
+       VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8) RETURNING *`,
+      [accountId, chatId || '', name, phone, email, waJid, notes, request.user.id],
+    );
+  }
+  touchState();
+  response.status(201).json({ contact: formatContact(result.rows[0]) });
+}));
+
+app.post('/api/contacts/from-chat/:chatId', loadUser, asyncRoute(async (request, response) => {
+  const chat = await getAccessibleChat(request.user, request.params.chatId);
+  if (chat.is_group) throw httpError(400, 'Percakapan grup tidak dapat disimpan sebagai kontak pribadi.', 'GROUP_CONTACT_UNSUPPORTED');
+  const name = cleanText(request.body?.name || chat.name, 'Nama kontak', 120);
+  const phone = cleanText(request.body?.phone || chat.phone, 'Nomor telepon', 40, { optional: true });
+  const waJid = chat.wa_jid || '';
+  const result = await pool.query(
+    `INSERT INTO contacts (account_id, chat_id, name, phone, wa_jid, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6)
+     ON CONFLICT (account_id, phone) WHERE phone <> ''
+     DO UPDATE SET name = EXCLUDED.name, chat_id = EXCLUDED.chat_id, wa_jid = EXCLUDED.wa_jid,
+                   updated_at = now()
+     RETURNING *`,
+    [chat.account_id, chat.id, name, phone, waJid, request.user.id],
+  );
+  touchState();
+  response.status(201).json({ contact: formatContact(result.rows[0]) });
+}));
+
+app.patch('/api/contacts/:id', loadUser, asyncRoute(async (request, response) => {
+  const existing = await getAccessibleContact(request.user, request.params.id);
+  const patch = request.body || {};
+  const allowed = new Set(['name', 'phone', 'email', 'notes']);
+  if (Object.keys(patch).some((key) => !allowed.has(key))) {
+    throw httpError(400, 'Ada field kontak yang tidak didukung.', 'INVALID_FIELD');
+  }
+  const name = patch.name === undefined ? existing.name : cleanText(patch.name, 'Nama kontak', 120);
+  const phone = patch.phone === undefined ? existing.phone : cleanText(patch.phone, 'Nomor telepon', 40, { optional: true });
+  const email = patch.email === undefined ? existing.email : cleanText(patch.email, 'Email', 160, { optional: true });
+  const notes = patch.notes === undefined ? existing.notes : cleanText(patch.notes, 'Catatan', 1000, { optional: true });
+  const { rows } = await pool.query(
+    `UPDATE contacts SET name = $1, phone = $2, email = $3, notes = $4, updated_at = now()
+     WHERE id = $5 RETURNING *`,
+    [name, phone, email, notes, request.params.id],
+  );
+  touchState();
+  response.json({ contact: formatContact(rows[0]) });
+}));
+
+app.delete('/api/contacts/:id', loadUser, asyncRoute(async (request, response) => {
+  await getAccessibleContact(request.user, request.params.id);
+  await pool.query('DELETE FROM contacts WHERE id = $1', [request.params.id]);
+  touchState();
+  response.json({ ok: true });
+}));
+
+app.get('/api/contacts/export', loadUser, asyncRoute(async (request, response) => {
+  const format = String(request.query.format || 'csv').toLowerCase();
+  if (!['csv', 'vcf'].includes(format)) throw httpError(400, 'Format ekspor tidak didukung.', 'INVALID_FORMAT');
+  const { rows } = await pool.query(
+    `SELECT c.* FROM contacts c
+     WHERE ($1 = 'admin' OR c.account_id IS NULL OR EXISTS (
+       SELECT 1 FROM user_accounts ua
+       WHERE ua.user_id = $2 AND ua.account_id = c.account_id
+     ))
+     ORDER BY c.name ASC`,
+    [request.user.role, request.user.id],
+  );
+  if (format === 'csv') {
+    const csvCell = (value) => `"${String(value || '').replace(/"/g, '""').replace(/\r?\n/g, ' ')}"`;
+    const csv = [
+      '"Nama","Nomor Telepon","Email","Catatan"',
+      ...rows.map((row) => [row.name, row.phone, row.email, row.notes].map(csvCell).join(',')),
+    ].join('\r\n');
+    response.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    response.setHeader('Content-Disposition', 'attachment; filename="kontak-linksenka.csv"');
+    return response.send(`\uFEFF${csv}`);
+  }
+  const vcfEscape = (value) => String(value || '').replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/,/g, '\\,').replace(/;/g, '\\;');
+  const cards = rows.map((row) => [
+    'BEGIN:VCARD',
+    'VERSION:3.0',
+    `FN:${vcfEscape(row.name)}`,
+    row.phone ? `TEL;TYPE=CELL:${vcfEscape(row.phone)}` : '',
+    row.email ? `EMAIL;TYPE=INTERNET:${vcfEscape(row.email)}` : '',
+    row.notes ? `NOTE:${vcfEscape(row.notes)}` : '',
+    'END:VCARD',
+  ].filter(Boolean).join('\r\n')).join('\r\n');
+  response.setHeader('Content-Type', 'text/vcard; charset=utf-8');
+  response.setHeader('Content-Disposition', 'attachment; filename="kontak-linksenka.vcf"');
+  return response.send(cards);
+}));
+
 app.get('/api/chats', loadUser, asyncRoute(async (request, response) => {
   const accountId = request.query.accountId || null;
   if (accountId) {

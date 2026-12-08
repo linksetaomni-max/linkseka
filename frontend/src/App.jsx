@@ -9,6 +9,7 @@ import TicketModal from './components/TicketModal.jsx';
 import TemplateModal from './components/TemplateModal.jsx';
 const Overview = lazy(() => import('./pages/Overview.jsx'));
 const Inbox = lazy(() => import('./pages/Inbox.jsx'));
+const Contacts = lazy(() => import('./pages/Contacts.jsx'));
 const Tickets = lazy(() => import('./pages/Tickets.jsx'));
 const Accounts = lazy(() => import('./pages/Accounts.jsx'));
 const Settings = lazy(() => import('./pages/Settings.jsx'));
@@ -21,14 +22,15 @@ import { api } from './lib/api.js';
 const PAGE_TITLES = {
   overview: 'Ringkasan',
   inbox: 'Percakapan',
+  contacts: 'Kontak',
   tickets: 'Tiket',
   accounts: 'Akun WhatsApp',
   settings: 'Pengaturan AI',
   users: 'Pengguna',
 };
 
-const ADMIN_PAGES = ['overview', 'inbox', 'tickets', 'accounts', 'settings', 'users'];
-const AGENT_PAGES = ['inbox', 'tickets'];
+const ADMIN_PAGES = ['overview', 'inbox', 'contacts', 'tickets', 'accounts', 'settings', 'users'];
+const AGENT_PAGES = ['inbox', 'contacts', 'tickets'];
 const PRODUCT_NAME = 'LINKSENKA 0.3 OMNICHAT';
 const THEME_STORAGE_KEY = 'linksenka-theme';
 const THEME_KEYS = ['techno', 'calm', 'modern', 'feminine'];
@@ -550,6 +552,13 @@ export default function App() {
         onNewChat={() => setNewChatOpen(true)}
         notificationPermission={notificationPermission}
         onRequestNotifications={requestNotifications}
+      />
+    ),
+    contacts: (
+      <Contacts
+        state={state}
+        refresh={refresh}
+        pushToast={pushToast}
       />
     ),
     tickets: (

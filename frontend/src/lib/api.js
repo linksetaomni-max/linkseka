@@ -137,6 +137,41 @@ export const api = {
     request('/chats/bulk-delete', { method: 'POST', body: { ids, remote } }),
   bulkLabelChats: (ids, label) =>
     request('/chats/bulk-label', { method: 'POST', body: { ids, label } }),
+  contacts: ({ q } = {}) => {
+    const params = new URLSearchParams();
+    if (q) params.set('q', q);
+    const query = params.toString();
+    return request(`/contacts${query ? `?${query}` : ''}`);
+  },
+  syncContacts: () => request('/contacts/sync', { method: 'POST', body: {} }),
+  createContact: (payload) => request('/contacts', { method: 'POST', body: payload }),
+  saveContactFromChat: (chatId, payload = {}) =>
+    request(`/contacts/from-chat/${id(chatId)}`, { method: 'POST', body: payload }),
+  updateContact: (contactId, payload) =>
+    request(`/contacts/${id(contactId)}`, { method: 'PATCH', body: payload }),
+  deleteContact: (contactId) =>
+    request(`/contacts/${id(contactId)}`, { method: 'DELETE' }),
+  exportContacts: async (format = 'csv') => {
+    const res = await fetch(`/api/contacts/export?format=${encodeURIComponent(format)}`, {
+      credentials: 'same-origin',
+    });
+    if (!res.ok) {
+      let message = 'Gagal mengekspor kontak.';
+      try {
+        message = (await res.json())?.error || message;
+      } catch {}
+      throw new Error(message);
+    }
+    const blob = await res.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = `linksenka-kontak-${new Date().toISOString().slice(0, 10)}.${format === 'vcf' ? 'vcf' : 'csv'}`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(objectUrl);
+  },
   hideMessage: (messageId) => request(`/messages/${id(messageId)}`, { method: 'DELETE' }),
   editMessage: (messageId, text) =>
     request(`/messages/${id(messageId)}`, { method: 'PATCH', body: { text } }),

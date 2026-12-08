@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  Contact,
   KeyRound,
   LayoutDashboard,
   LogOut,
@@ -19,6 +20,7 @@ import { formatFullDate } from '../lib/format.js';
 const NAV = [
   { id: 'overview', label: 'Ringkasan', icon: LayoutDashboard, adminOnly: true },
   { id: 'inbox', label: 'Percakapan', icon: MessagesSquare, badge: 'unread' },
+  { id: 'contacts', label: 'Kontak', icon: Contact },
   { id: 'tickets', label: 'Tiket', icon: Ticket, badge: 'tickets' },
   { id: 'accounts', label: 'Akun WhatsApp', icon: Smartphone, adminOnly: true },
   { id: 'users', label: 'Pengguna', icon: UsersIcon, adminOnly: true },
@@ -28,6 +30,7 @@ const NAV = [
 const PAGE_META = {
   overview: { title: 'Ringkasan', subtitle: 'Pantau performa percakapan dan tim.' },
   inbox: { title: 'Percakapan', subtitle: 'Balas chat dengan AI atau secara manual.' },
+  contacts: { title: 'Kontak', subtitle: 'Kelola dan ekspor kontak WhatsApp.' },
   tickets: { title: 'Tiket', subtitle: 'Kelola keluhan dan permintaan pelanggan.' },
   accounts: { title: 'Akun WhatsApp', subtitle: 'Hubungkan hingga tiga nomor dalam satu dashboard.' },
   users: { title: 'Pengguna', subtitle: 'Kelola akun admin dan agen dashboard.' },

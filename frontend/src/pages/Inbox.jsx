@@ -28,6 +28,7 @@ import {
   Ticket,
   Trash2,
   UserRound,
+  UserRoundPlus,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -261,6 +262,7 @@ export default function Inbox({
   const [renameChat, setRenameChat] = useState(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [savingRename, setSavingRename] = useState(false);
+  const [savingContact, setSavingContact] = useState(false);
   const [chatDelete, setChatDelete] = useState(null);
   const [deletingChat, setDeletingChat] = useState(false);
   const [bulkAction, setBulkAction] = useState(null);
@@ -910,6 +912,26 @@ export default function Inbox({
     }
   };
 
+  const saveChatAsContact = async () => {
+    if (!chat || savingContact || chat.isGroup) return;
+    setSavingContact(true);
+    try {
+      const data = await api.saveContactFromChat(chat.id, {
+        name: chat.name,
+        phone: chat.phone,
+      });
+      pushToast({
+        type: 'success',
+        title: 'Kontak tersimpan',
+        text: data.contact.name,
+      });
+    } catch (err) {
+      pushToast({ type: 'error', title: 'Gagal menyimpan kontak', text: err.message });
+    } finally {
+      setSavingContact(false);
+    }
+  };
+
   const runBulkLabel = async (label) => {
     if (!selectedChatIds.size || bulkAction) return;
     const ids = [...selectedChatIds];
@@ -1421,6 +1443,18 @@ export default function Inbox({
                   </span>
                 </div>
               </div>
+              {!chat.isGroup && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={UserRoundPlus}
+                  onClick={saveChatAsContact}
+                  loading={savingContact}
+                  title="Simpan percakapan ini sebagai kontak"
+                >
+                  <span className="hidden sm:inline">Simpan kontak</span>
+                </Button>
+              )}
               <Button
                 variant="secondary"
                 size="sm"
